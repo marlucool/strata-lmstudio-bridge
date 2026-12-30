@@ -50,3 +50,48 @@ class WindowsSupportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnedModelFileCleanupTests(unittest.TestCase):
+    def _create_owned_model(self, root):
+        import os
+        import lmstudio_backend
+        from pathlib import Path
+
+        home = Path(root) / "lmstudio"
+        source_dir = Path(root) / "strata"
+        folder = home / "models" / "strata" / "test-model"
+        folder.mkdir(parents=True)
+        source_dir.mkdir()
+        source = source_dir / "model.gguf"
+        target = folder / "model.gguf"
+        source.write_bytes(b"example model")
+        os.link(source, target)
+        stat = target.stat()
+        model = {
+            "name": "test-model",
+            "gguf": str(source),
+            "owned_files": [{"name": "model.gguf", "device": int(stat.st_dev), "inode": int(stat.st_ino)}],
+        }
+        return lmstudio_backend, home, source, target, model
+
+    def test_cleanup_removes_owned_link_after_source_is_deleted(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            backend, home, source, target, model = self._create_owned_model(root)
+            source.unlink()
+            backend.remove_owned_model_files(home, [model])
+            self.assertFalse(target.exists())
+
+    def test_install_cleanup_preserves_a_link_still_in_desired_inventory(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            backend, home, source, target, model = self._create_owned_model(root)
+            desired = [{"name": "test-model", "gguf": str(source)}]
+            backend.remove_owned_model_files(home, [model], keep_models=desired)
+            self.assertTrue(target.exists())
+            self.assertTrue(os.path.samefile(source, target))
+
+
+if __name__ == "__main__":
+    unittest.main()

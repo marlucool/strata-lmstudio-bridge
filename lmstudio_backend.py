@@ -365,7 +365,7 @@ def install(a) -> None:
         for old in our_backends(home):
             try:
                 old_cfg = json.loads((old / "strata-bridge.json").read_text())
-                remove_owned_model_files(home, old_cfg.get("models", []))
+                remove_owned_model_files(home, old_cfg.get("models", []), keep_models=models)
             except (OSError, ValueError, TypeError):
                 pass
     for old in our_backends(home):
@@ -436,7 +436,10 @@ def install(a) -> None:
             link(target, p)
             if WINDOWS:
                 stat = target.stat()
-                owned_files.append({"name": target.name, "device": int(stat.st_dev), "inode": int(stat.st_ino)})
+                if stat.st_ino:
+                    owned_files.append({"name": target.name, "device": int(stat.st_dev), "inode": int(stat.st_ino)})
+                else:
+                    owned_files.append({"name": target.name})
         if x.get("mmproj"):                # LM Studio takes images for a model with an mmproj-*.gguf next to it
             proj = Path(x["mmproj"])
             if proj.is_file():
@@ -444,7 +447,10 @@ def install(a) -> None:
                 link(target, proj)
                 if WINDOWS:
                     stat = target.stat()
-                    owned_files.append({"name": target.name, "device": int(stat.st_dev), "inode": int(stat.st_ino)})
+                    if stat.st_ino:
+                        owned_files.append({"name": target.name, "device": int(stat.st_dev), "inode": int(stat.st_ino)})
+                    else:
+                        owned_files.append({"name": target.name})
             else:
                 print(f"  skipped   {proj}: missing, so LM Studio will not send this model images")
         if WINDOWS:
@@ -510,54 +516,82 @@ def prune_models(home: Path, keep: set[Path]) -> None:
         say("removed", root)
 
 
-def remove_owned_model_files(home: Path, models: list[dict]) -> None:
-    """Remove only model entries proven to be hard links/symlinks to paths recorded by this backend."""
+def remove_owned_model_files(home: Path, models: list[dict], keep_models: list[dict] | None = None) -> None:
+    """Remove only bridge-owned model links, preserving files still used by the desired model inventory."""
+    keep_sources: dict[tuple[str, str], Path] = {}
+    if keep_models is not None:
+        for desired in keep_models:
+            try:
+                name = str(desired["name"])
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+                    continue
+                for source in shards(Path(desired["gguf"])):
+                    if source.is_file():
+                        keep_sources[(name, source.name)] = source
+                projector = desired.get("mmproj")
+                if projector:
+                    source = Path(projector)
+                    if source.is_file():
+                        filename = source.name if source.name.startswith("mmproj") else "mmproj-" + source.name
+                        keep_sources[(name, filename)] = source
+            except (KeyError, OSError, TypeError, ValueError):
+                continue
+
     for model in models:
         try:
             model_name = str(model["name"])
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model_name):
                 continue
             folder = home / "models" / "strata" / model_name
-            for owned in model.get("owned_files", []):
-                try:
-                    filename = owned.get("name")
-                    if not isinstance(filename, str) or Path(filename).name != filename:
-                        continue
-                    target = folder / filename
-                    stat = target.stat()
-                    if (int(stat.st_dev), int(stat.st_ino)) == (int(owned["device"]), int(owned["inode"])):
-                        target.unlink()
-                        say("removed", target)
-                except (KeyError, OSError, TypeError, ValueError):
-                    continue
-            sources = shards(Path(model["gguf"]))
+            old_sources = {p.name: p for p in shards(Path(model["gguf"]))}
             projector = model.get("mmproj")
             if projector:
                 source = Path(projector)
-                target_name = source.name if source.name.startswith("mmproj") else "mmproj-" + source.name
-                sources.append(source)
-                names = {p.name for p in shards(Path(model["gguf"]))}
-                names.add(target_name)
-            else:
-                names = {p.name for p in sources}
-            for source in sources:
-                target_name = source.name
-                if projector and source == Path(projector):
-                    target_name = Path(projector).name
-                    if not target_name.startswith("mmproj"):
-                        target_name = "mmproj-" + target_name
-                target = folder / target_name
+                old_name = source.name if source.name.startswith("mmproj") else "mmproj-" + source.name
+                old_sources[old_name] = source
+
+            owned = model.get("owned_files") or [
+                {"name": name} for name in old_sources
+            ]
+            for entry in owned:
+                filename = entry.get("name") if isinstance(entry, dict) else None
+                if not isinstance(filename, str) or not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+                    continue
+                target = folder / filename
                 try:
-                    if target.is_file() and source.is_file() and os.path.samefile(target, source):
+                    if not target.is_file():
+                        continue
+                    # Keep a link if the desired config still references this exact file identity.
+                    desired_source = keep_sources.get((model_name, filename))
+                    if desired_source is not None and desired_source.is_file() and os.path.samefile(target, desired_source):
+                        continue
+
+                    # Prefer the saved NTFS file ID: it also works if the source was moved/deleted.
+                    identity_matches = False
+                    if "device" in entry and "inode" in entry:
+                        stat = target.stat()
+                        expected_inode = int(entry["inode"])
+                        identity_matches = expected_inode > 0 and (
+                            int(stat.st_dev), int(stat.st_ino)
+                        ) == (int(entry["device"]), expected_inode)
+
+                    # Legacy manifests did not record file IDs, so remove only while their source still matches.
+                    legacy_source = old_sources.get(filename)
+                    same_legacy_source = legacy_source is not None and legacy_source.is_file() and os.path.samefile(
+                        target, legacy_source
+                    )
+                    if identity_matches or same_legacy_source:
                         target.unlink()
                         say("removed", target)
-                except OSError:
+                except (OSError, TypeError, ValueError):
                     continue
+
             if folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()
                 say("removed", folder)
         except (KeyError, OSError, TypeError, ValueError):
             continue
+
     root = home / "models" / "strata"
     if root.is_dir() and not any(root.iterdir()):
         root.rmdir()
