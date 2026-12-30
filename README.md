@@ -29,7 +29,7 @@ uv sync
 
 The installer asks Strata for `strata models list --installed --output json`, registers only configs whose referenced model components are present, builds a native Windows launcher, and selects the Strata backend for GGUF. It does not rewrite your Strata model configs.
 
-When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\LMStudioHome'`. Close LM Studio before installing, updating or uninstalling the backend. If `lms` is not on PATH, run `npx lmstudio install-cli`, or pass its full path with `-LmsExe`.
+When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.\windows\install.ps1 -LmStudioHome 'D:\LMStudioHome'`. Close LM Studio before installing, updating or uninstalling the backend. If `lms` is not on PATH, run `npx lmstudio install-cli`, or pass its full path with `-LmsExe`.
 
 ### Use it in Bionic
 
