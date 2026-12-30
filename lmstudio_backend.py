@@ -426,7 +426,7 @@ def unavailable_model_diagnostics(rows: list[dict]) -> list[str]:
         issue_codes = row.get("issue_codes")
         if isinstance(issue_codes, list) and issue_codes:
             lines.append("           issue codes: " + ", ".join(str(code) for code in issue_codes[:16]))
-        if not missing and not row.get("error"):
+        if not missing:
             lines.append(f"           inspect with: strata models inspect {model_id} --output json")
     return lines
 
