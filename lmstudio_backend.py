@@ -300,8 +300,65 @@ def as_alias(folder: str) -> str:
 
 # --------------------------------------------------------------------------------------------- Strata
 
-def strata_cli_exe() -> str | None:
-    return os.environ.get("STRATA_EXE") or shutil.which("strata.exe") or shutil.which("strata")
+def strata_cli_exe(*, environ=None, windows: bool | None = None) -> str | None:
+    """Find the Strata Terminal CLI even when this PowerShell session has a stale PATH.
+
+    The Windows Terminal installer puts its command wrapper at
+    %LOCALAPPDATA%\\Strata\\terminal\\current\\bin\\strata.cmd (or under
+    STRATA_DATA_DIR when the user chose a custom data root).
+    """
+    env = os.environ if environ is None else environ
+    is_windows = WINDOWS if windows is None else windows
+    explicit = env.get("STRATA_EXE")
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+        found = shutil.which(explicit)
+        if found:
+            return found
+        # Preserve the explicit value so the later error identifies the user's requested path.
+        return explicit
+
+    for name in ("strata.exe", "strata", "strata.cmd", "strata.bat"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    if is_windows:
+        roots = []
+        if env.get("STRATA_DATA_DIR"):
+            roots.append(Path(env["STRATA_DATA_DIR"]).expanduser())
+        if env.get("LOCALAPPDATA"):
+            roots.append(Path(env["LOCALAPPDATA"]) / "Strata")
+        if env.get("USERPROFILE"):
+            roots.append(Path(env["USERPROFILE"]) / "AppData" / "Local" / "Strata")
+        else:
+            roots.append(Path.home() / "AppData" / "Local" / "Strata")
+        seen = set()
+        for root in roots:
+            key = os.path.normcase(str(root))
+            if key in seen:
+                continue
+            seen.add(key)
+            bin_dir = root / "terminal" / "current" / "bin"
+            for name in ("strata.cmd", "strata.exe", "strata.bat", "strata"):
+                candidate = bin_dir / name
+                if candidate.is_file():
+                    return str(candidate)
+    return None
+
+
+def strata_cli_command(executable: str, args: list[str], *, windows: bool | None = None,
+                       environ=None) -> list[str]:
+    """Build a subprocess argv for Strata, routing Windows .cmd/.bat launchers through cmd.exe."""
+    env = os.environ if environ is None else environ
+    is_windows = WINDOWS if windows is None else windows
+    argv = [str(executable), *(str(arg) for arg in args)]
+    if is_windows and Path(executable).suffix.lower() in (".cmd", ".bat"):
+        command = subprocess.list2cmdline(argv)
+        return [env.get("COMSPEC", "cmd.exe"), "/d", "/c", command]
+    return argv
 
 
 def strata_dir(arg: str | None) -> Path:
@@ -323,9 +380,9 @@ def start_command(sdir: Path, cfg: Path, port: int) -> dict:
     """Start a current Strata Terminal profile in the foreground, or retain the legacy Linux run-script path."""
     exe = strata_cli_exe()
     if exe:
-        return {"argv": [exe, "serve", "--profile", str(cfg), "--host", "127.0.0.1",
-                         "--port", str(port), "--output", "jsonl"],
-                "cwd": str(cfg.parent), "from": "strata serve --profile"}
+        command = strata_cli_command(exe, ["serve", "--profile", str(cfg), "--host", "127.0.0.1",
+                                           "--port", str(port), "--output", "jsonl"])
+        return {"argv": command, "cwd": str(cfg.parent), "from": "strata serve --profile"}
     script = sdir / ("run-" + cfg.stem[len("strata-"):] + ".sh")
     if script.is_file():
         cwd, argv = str(sdir), None
@@ -353,18 +410,35 @@ def installed_configs(sdir: Path, paths: list[str]) -> list[Path]:
     exe = strata_cli_exe()
     if exe:
         try:
-            result = subprocess.run([exe, "models", "list", "--installed", "--output", "json"],
-                                    capture_output=True, text=True, timeout=90, check=False)
+            command = strata_cli_command(exe, ["models", "list", "--installed", "--output", "json"])
+            result = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
             if result.returncode == 0:
                 data = json.loads(result.stdout)
-                return [Path(row["source_config"]).expanduser().resolve()
-                        for row in data.get("models", [])
-                        if row.get("source_config") and row.get("component_status") == "present"]
+                rows = data.get("models", []) if isinstance(data, dict) else []
+                configs = [Path(row["source_config"]).expanduser().resolve()
+                           for row in rows if isinstance(row, dict) and row.get("source_config")
+                           and row.get("component_status") == "present"]
+                if not configs:
+                    statuses = {}
+                    for row in rows:
+                        if isinstance(row, dict):
+                            status = str(row.get("component_status", "unknown"))
+                            statuses[status] = statuses.get(status, 0) + 1
+                    print(f"  WARN     Strata CLI was found at {exe}, but it reported no present model configs "
+                          f"(models={len(rows)}, statuses={statuses or 'none'}). "
+                          f"Check 'strata models list --installed --output json' and its install folders.")
+                    install_dirs = data.get("install_dirs", []) if isinstance(data, dict) else []
+                    if install_dirs:
+                        print(f"  INFO     Strata searched: {', '.join(str(p) for p in install_dirs)}")
+                return configs
             detail = (result.stderr or result.stdout).strip()[-1200:]
             if detail:
                 print(f"  WARN     strata models list failed: {detail}")
         except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
-            print(f"  WARN     could not query Strata's installed model list: {exc}")
+            print(f"  WARN     could not query Strata's installed model list using {exe}: {exc}")
+    else:
+        print("  WARN     Strata Terminal CLI was not found on PATH or in its standard Windows install folder. "
+              "Set STRATA_EXE to the full path of strata.cmd (or pass -StrataExe to windows\\install.ps1).")
     return []
 
 
