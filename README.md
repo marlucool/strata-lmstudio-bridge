@@ -4,14 +4,14 @@ Run [Strata](https://github.com/Niko1221/Strata) models inside LM Studio, then u
 
 LM Studio's engine protocol can register a separate inference runtime as an ordinary LM Studio model. Strata Bridge adds Strata GGUF models to that runtime, starts the matching Strata server when a model is loaded, and stops only the bridge-owned server when it is unloaded. Bionic uses the LM Studio runtime for local inference and can use models hosted on another linked device through LM Link.
 
-This fork adds a Windows x64 NVIDIA CUDA 12 backend while retaining the original Linux implementation. The Windows port is experimental until exercised with the exact LM Studio runtime and Strata build on a real Windows machine.
+This fork adds a Windows x64 NVIDIA backend while retaining the original Linux CUDA 12 implementation. The Windows port is experimental until exercised with the exact LM Studio runtime and Strata build on a real Windows machine.
 
 ## Windows quick start (experimental)
 
 ### Requirements
 
 - Windows 10/11 x64 and an NVIDIA GPU supported by the installed Strata build.
-- LM Studio's Windows x86_64 NVIDIA CUDA llama.cpp runtime. The installer reuses the selected runtime's manifest and DLLs; it does not bundle CUDA or llama.cpp.
+- LM Studio's Windows x86_64 NVIDIA CUDA llama.cpp runtime. The installer reuses the selected runtime's manifest and DLLs; it does not bundle CUDA or llama.cpp. The `lms` CLI must be available (it ships with LM Studio; run the app once before using it).
 - Strata Terminal installed with `strata.exe` available on PATH.
 - Python 3.10+ and [uv](https://docs.astral.sh/uv/). Install uv with `winget install --id astral-sh.uv -e` if needed.
 - Strata model storage and LM Studio's model folder on the same volume. The installer uses NTFS hard links to avoid duplicating multi-GB GGUF model files.
@@ -29,7 +29,7 @@ uv sync
 
 The installer asks Strata for `strata models list --installed --output json`, registers only configs whose referenced model components are present, builds a native Windows launcher, and selects the Strata backend for GGUF. It does not rewrite your Strata model configs.
 
-When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\\LMStudioHome'`. Close LM Studio before installing, updating or uninstalling the backend.
+When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\LMStudioHome'`. Close LM Studio before installing, updating or uninstalling the backend. If `lms` is not on PATH, run `npx lmstudio install-cli`, or pass its full path with `-LmsExe`.
 
 ### Use it in Bionic
 

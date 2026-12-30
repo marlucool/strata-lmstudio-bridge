@@ -214,6 +214,10 @@ def lms_exe(home: Path, arg: str | None) -> str:
 
 
 def lms(exe: str, *a: str) -> None:
+    if not Path(exe).is_file() and shutil.which(exe) is None:
+        sys.exit("LM Studio's 'lms' CLI was not found. Start LM Studio once, then open a new terminal and run "
+                 "'lms --help'. If it is still not on PATH, use 'npx lmstudio install-cli' or pass --lms with "
+                 "the full path to lms.exe.")
     print(f"  running   lms {' '.join(a)}")
     subprocess.run([exe, *a], check=True)
 
@@ -297,6 +301,7 @@ def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]
     """Discover legacy config files or query the installed Strata Terminal model inventory."""
     files = installed_configs(sdir, paths)
     models = []
+    seen_names: set[str] = set()
     for f in files:
         try:
             c = json.loads(f.read_text(encoding="utf-8-sig"))
@@ -311,6 +316,11 @@ def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
             print(f"  skipped   {f} (model_name must be a simple 1-128 character filename-safe slug)")
             continue
+        name_key = name.casefold()
+        if name_key in seen_names:
+            print(f"  skipped   {f} (duplicate model_name {name!r}; LM Studio model directories must be unique)")
+            continue
+        seen_names.add(name_key)
         native_arg = a[a.index("--native") + 1]
         gguf = Path(native_arg).expanduser()
         if not gguf.is_absolute() and isinstance(c.get("cwd"), str):
@@ -393,6 +403,8 @@ def install(a) -> None:
                       {"relative_path": "windows_support.py", "executable": False},
                       {"relative_path": "strata-bridge.json", "executable": False}]
     art_files += [{"relative_path": BRIDGE, "executable": True}]
+    if WINDOWS:
+        art_files += [{"relative_path": FALLBACK_EXE, "executable": True}]
     art = {"schema_version": 1, "runtime_kind": "llama-server", "executable_relative_path": BRIDGE,
            "files": art_files}
     write(dest / "engine-protocol-server-artifacts.json", (json.dumps(art, indent=2) + "\n").encode())

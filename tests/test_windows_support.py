@@ -48,10 +48,6 @@ class WindowsSupportTests(unittest.TestCase):
                 self.skipTest(f"hard links unavailable in test environment: {exc}")
             self.assertTrue(same_file_path(str(source), str(linked)))
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OwnedModelFileCleanupTests(unittest.TestCase):
     def _create_owned_model(self, root):
         import os
@@ -66,7 +62,10 @@ class OwnedModelFileCleanupTests(unittest.TestCase):
         source = source_dir / "model.gguf"
         target = folder / "model.gguf"
         source.write_bytes(b"example model")
-        os.link(source, target)
+        try:
+            os.link(source, target)
+        except OSError as exc:
+            self.skipTest(f"hard links unavailable in test environment: {exc}")
         stat = target.stat()
         model = {
             "name": "test-model",
@@ -84,6 +83,7 @@ class OwnedModelFileCleanupTests(unittest.TestCase):
             self.assertFalse(target.exists())
 
     def test_install_cleanup_preserves_a_link_still_in_desired_inventory(self):
+        import os
         import tempfile
         with tempfile.TemporaryDirectory() as root:
             backend, home, source, target, model = self._create_owned_model(root)
@@ -91,7 +91,6 @@ class OwnedModelFileCleanupTests(unittest.TestCase):
             backend.remove_owned_model_files(home, [model], keep_models=desired)
             self.assertTrue(target.exists())
             self.assertTrue(os.path.samefile(source, target))
-
 
 if __name__ == "__main__":
     unittest.main()
