@@ -407,8 +407,7 @@ def install(a) -> None:
         write(dest / BRIDGE, f"#!{python} -I\n{src}".encode(), 0o755)
     cfg = {"fallback_backend": str(fb), "fallback_exe": FALLBACK_EXE, "log_dir": str(dest),
            "wait_for_strata_s": a.wait_for_strata, "stop_on_unload": not a.keep_strata_running,
-           "models": [{k: v for k, v in x.items() if k != "config"} for x in models]}
-    write(dest / "strata-bridge.json", (json.dumps(cfg, indent=2) + "\n").encode())
+           "models": []}
 
     for n in libs:
         share(dest / n, fb / n)
@@ -419,8 +418,10 @@ def install(a) -> None:
             say("removed", p)
 
     wanted = set()
+    registered = []
     for x in models:
         folder = home / "models" / "strata" / x["name"]
+        owned_files: list[dict] = []
         print(f"model {x['name']} -> {x['url']}\n  ({x['config']}; "
               + (f"started with {x['start']['from']})" if x["start"] else "Strata started by you)"))
         parts = shards(Path(x["gguf"]))
@@ -431,13 +432,24 @@ def install(a) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         wanted.add(folder)
         for p in parts:
-            link(folder / p.name, p)
+            target = folder / p.name
+            link(target, p)
+            if WINDOWS:
+                stat = target.stat()
+                owned_files.append({"name": target.name, "device": int(stat.st_dev), "inode": int(stat.st_ino)})
         if x.get("mmproj"):                # LM Studio takes images for a model with an mmproj-*.gguf next to it
             proj = Path(x["mmproj"])
             if proj.is_file():
-                link(folder / (proj.name if proj.name.startswith("mmproj") else "mmproj-" + proj.name), proj)
+                target = folder / (proj.name if proj.name.startswith("mmproj") else "mmproj-" + proj.name)
+                link(target, proj)
+                if WINDOWS:
+                    stat = target.stat()
+                    owned_files.append({"name": target.name, "device": int(stat.st_dev), "inode": int(stat.st_ino)})
             else:
                 print(f"  skipped   {proj}: missing, so LM Studio will not send this model images")
+        if WINDOWS:
+            x["owned_files"] = owned_files
+        registered.append(x)
         expected = {q.name for q in parts}
         if x.get("mmproj") and Path(x["mmproj"]).is_file():
             proj_name = Path(x["mmproj"]).name
@@ -447,6 +459,8 @@ def install(a) -> None:
                 p.unlink()
                 say("removed", p)
     prune_models(home, keep=wanted)
+    cfg["models"] = [{k: v for k, v in x.items() if k != "config"} for x in registered]
+    write(dest / "strata-bridge.json", (json.dumps(cfg, indent=2) + "\n").encode())
 
     if not a.no_patch_strata and not WINDOWS and (sdir / "serve" / "server.py").is_file():
         patch_strata(sdir)
@@ -504,6 +518,18 @@ def remove_owned_model_files(home: Path, models: list[dict]) -> None:
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model_name):
                 continue
             folder = home / "models" / "strata" / model_name
+            for owned in model.get("owned_files", []):
+                try:
+                    filename = owned.get("name")
+                    if not isinstance(filename, str) or Path(filename).name != filename:
+                        continue
+                    target = folder / filename
+                    stat = target.stat()
+                    if (int(stat.st_dev), int(stat.st_ino)) == (int(owned["device"]), int(owned["inode"])):
+                        target.unlink()
+                        say("removed", target)
+                except (KeyError, OSError, TypeError, ValueError):
+                    continue
             sources = shards(Path(model["gguf"]))
             projector = model.get("mmproj")
             if projector:
