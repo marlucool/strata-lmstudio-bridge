@@ -25,6 +25,8 @@ jobs:
         run: python -m py_compile lmstudio_backend.py bridge/strata-bridge.py bridge/windows_support.py
       - name: Test Windows process helpers
         run: python -m unittest discover -s tests -p "test_windows_support.py" -v
+      - name: Test runtime manifests and Strata CLI discovery
+        run: python -m unittest discover -s tests -p "test_runtime_manifest.py" -v
       - name: Compile the native launcher
         shell: powershell
         run: .\windows\build-launcher.ps1 -SourcePath .\windows\Launcher.cs -OutputPath "$env:RUNNER_TEMP\strata-bridge.exe"
