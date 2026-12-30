@@ -315,7 +315,7 @@ def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]
         gguf = Path(native_arg).expanduser()
         if not gguf.is_absolute() and isinstance(c.get("cwd"), str):
             gguf = Path(c["cwd"]).expanduser() / gguf
-        gguf = gguf.resolve()
+        gguf = Path(os.path.abspath(gguf))  # keep the configured filename when it is a symlink to a content-addressed blob
         if not gguf.is_file():
             print(f"  skipped   {f} (native GGUF is missing: {gguf})")
             continue
@@ -326,7 +326,7 @@ def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]
             mmproj_path = Path(mmproj).expanduser()
             if not mmproj_path.is_absolute() and isinstance(c.get("cwd"), str):
                 mmproj_path = Path(c["cwd"]).expanduser() / mmproj_path
-            mmproj = str(mmproj_path.resolve())
+            mmproj = os.path.abspath(mmproj_path)  # retain the mmproj-*.gguf symlink name for LM Studio's scanner
         port = int(c.get("port", 8080))
         models.append({"gguf": str(gguf), "name": name,
                        "url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}",
@@ -389,7 +389,9 @@ def install(a) -> None:
     art_files = [{"relative_path": n, "executable": False} for n in libs]
     if WINDOWS:
         art_files += [{"relative_path": BRIDGE_SCRIPT, "executable": False},
-                      {"relative_path": "windows_support.py", "executable": False}]
+                      {"relative_path": BRIDGE_PYTHON, "executable": False},
+                      {"relative_path": "windows_support.py", "executable": False},
+                      {"relative_path": "strata-bridge.json", "executable": False}]
     art_files += [{"relative_path": BRIDGE, "executable": True}]
     art = {"schema_version": 1, "runtime_kind": "llama-server", "executable_relative_path": BRIDGE,
            "files": art_files}

@@ -21,7 +21,7 @@ This fork adds a Windows x64 NVIDIA CUDA 12 backend while retaining the original
 Open PowerShell in a clone of this repository:
 
 ```powershell
-git clone https://github.com/marlucool/strata-lmstudio-bridge
+git clone --branch windows-native https://github.com/marlucool/strata-lmstudio-bridge
 cd strata-lmstudio-bridge
 uv sync
 .\windows\install.ps1
@@ -29,7 +29,7 @@ uv sync
 
 The installer asks Strata for `strata models list --installed --output json`, registers only configs whose referenced model components are present, builds a native Windows launcher, and selects the Strata backend for GGUF. It does not rewrite your Strata model configs.
 
-When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\\LMStudioHome'`.
+When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\\LMStudioHome'`. Close LM Studio before installing, updating or uninstalling the backend.
 
 ### Use it in Bionic
 
@@ -104,13 +104,14 @@ A Strata server runs one model at a time, on the port from its run config (8080 
 
 | In LM Studio you… | The bridge… |
 |---|---|
-| load a Strata model and Strata is not running | starts Strata with the command from Strata's `run-<model>.sh`, without `--open` |
+| load a Strata model and Strata is not running | starts the current Strata CLI with `strata serve --profile <config>` on Windows; uses the legacy `run-<model>.sh` path on Linux |
 | load a model that Strata already serves | uses the running server, whoever started it |
 | load a Strata model while Strata serves another | stops that server and starts Strata with the new model; LM Studio then drops the previous model |
 | unload a Strata model | stops Strata if the bridge started it; a server you started yourself keeps running |
 
 A server started by the bridge logs to `run/strata-<model>.log` in the engine folder, in addition to Strata's own
-log. A lock in `run/` serializes concurrent loads.
+log. A lock in `run/` serializes concurrent loads. On Windows, the bridge starts the foreground `strata serve`
+command and uses the Windows process APIs to detect and stop only the server it owns.
 
 To manage Strata yourself, install with `--no-manage`: loads then use the running server, wait while it starts,
 and fail immediately if it serves a different model.
