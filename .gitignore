@@ -2,3 +2,6 @@
 __pycache__/
 captures/
 README.pdf
+__pycache__/
+*.py[cod]
+.venv/

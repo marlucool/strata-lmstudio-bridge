@@ -33,12 +33,16 @@ import strata_server_patch
 
 HERE = Path(__file__).resolve().parent
 BRIDGE_SRC = HERE / "bridge" / "strata-bridge.py"
-NAME = "strata-linux-x86_64-nvidia-cuda12"
-VERSION = "0.1.0"
-BRIDGE = "strata-bridge"
-FALLBACK_EXE = "llama-server-fallback"                     # the fallback's llama-server, kept next to its libraries
+WINDOWS = os.name == "nt"
+NAME = "strata-win-x86_64-nvidia-cuda12" if WINDOWS else "strata-linux-x86_64-nvidia-cuda12"
+VERSION = "0.2.0" if WINDOWS else "0.1.0"
+BRIDGE = "strata-bridge.exe" if WINDOWS else "strata-bridge"
+BRIDGE_SCRIPT = "strata-bridge.py"
+BRIDGE_PYTHON = "strata-bridge.python"
+FALLBACK_LLAMA = "llama-server.exe" if WINDOWS else "llama-server"
+FALLBACK_EXE = "llama-server-fallback.exe" if WINDOWS else "llama-server-fallback"
 OWN_FILES = ("backend-manifest.json", "display-data.json", "engine-protocol-server-artifacts.json", BRIDGE,
-             "strata-bridge.json", "strata-bridge.log")
+             BRIDGE_SCRIPT, BRIDGE_PYTHON, "windows_support.py", "strata-bridge.json", "strata-bridge.log")
 changes = 0
 
 
@@ -151,42 +155,45 @@ def version_key(d: Path) -> list[int]:
 
 
 def fallback_backend(home: Path, arg: str | None) -> Path:
-    """The llama.cpp backend that runs every non-Strata model (and lends the Strata backend its libraries)."""
+    """Find the matching LM Studio CUDA 12 runtime used for non-Strata GGUFs."""
     if arg:
-        cand = Path(arg) if os.sep in arg else backends(home) / arg
+        cand = Path(arg) if os.sep in arg or (WINDOWS and "\\" in arg) else backends(home) / arg
     else:
         sel = selected_gguf(home)
         cand = backends(home) / sel if sel and not sel.startswith(NAME) else None
-        if cand is None:                           # Strata is selected (a re-run): keep the fallback it has
+        if cand is None:
             try:
                 cand = Path(json.loads((dest_dir(home) / "strata-bridge.json").read_text())["fallback_backend"])
             except (OSError, ValueError, KeyError):
                 cand = None
-        if cand is None or not cand.is_dir():      # else the newest CUDA 12 llama.cpp
-            found = sorted(backends(home).glob("llama.cpp-linux-x86_64-nvidia-cuda12-avx2-*"), key=version_key)
+        if cand is None or not cand.is_dir():
+            pattern = ("llama.cpp-win-x86_64-nvidia-cuda12-avx2-*" if WINDOWS else
+                       "llama.cpp-linux-x86_64-nvidia-cuda12-avx2-*")
+            found = sorted(backends(home).glob(pattern), key=version_key)
             cand = found[-1] if found else None
     if cand is None or not (cand / "backend-manifest.json").is_file():
-        sys.exit("no llama.cpp backend found to fall back to: install one in LM Studio, or pick one with --fallback")
-    m = json.loads((cand / "backend-manifest.json").read_text())
-    if m.get("engine") != "llama.cpp" or m.get("engine_protocol_server", {}).get("runtime_kind") != "llama-server":
+        sys.exit("no matching NVIDIA CUDA 12 llama.cpp backend found: install it in LM Studio or pass --fallback")
+    manifest = json.loads((cand / "backend-manifest.json").read_text())
+    if manifest.get("engine") != "llama.cpp" or manifest.get("engine_protocol_server", {}).get("runtime_kind") != "llama-server":
         sys.exit(f"{cand.name} is not a llama.cpp engine-protocol backend")
-    if not (cand / "llama-server").is_file() or (cand / "llama-server").stat().st_size < 4096:
-        sys.exit(f"{cand / 'llama-server'} is missing or is not LM Studio's program: reinstall that runtime "
-                 f"(lms runtime remove / lms runtime get)")
+    server = cand / FALLBACK_LLAMA
+    if not server.is_file() or (not WINDOWS and server.stat().st_size < 4096):
+        sys.exit(f"{server} is missing or is not LM Studio's llama-server: reinstall that runtime")
     return cand
 
 
 def newer_llama(home: Path, fb: Path) -> Path | None:
-    """A newer version of the fallback's llama.cpp that LM Studio has installed (after one of its runtime updates)."""
+    """A newer copy of the fallback llama.cpp runtime installed by LM Studio."""
     family = fb.name.rsplit("-", 1)[0]
     found = [d for d in backends(home).glob(f"{family}-*") if d.name.rsplit("-", 1)[0] == family
-             and (d / "llama-server").is_file()]
+             and (d / FALLBACK_LLAMA).is_file()]
     best = max(found, key=version_key, default=None)
     return best if best is not None and version_key(best) > version_key(fb) else None
 
 
 def lms_exe(home: Path, arg: str | None) -> str:
-    return arg or shutil.which("lms") or str(home / "bin" / "lms")
+    default = home / "bin" / ("lms.exe" if WINDOWS else "lms")
+    return arg or shutil.which("lms") or str(default)
 
 
 def lms(exe: str, *a: str) -> None:
@@ -201,17 +208,32 @@ def as_alias(folder: str) -> str:
 
 # --------------------------------------------------------------------------------------------- Strata
 
+def strata_cli_exe() -> str | None:
+    return os.environ.get("STRATA_EXE") or shutil.which("strata.exe") or shutil.which("strata")
+
+
 def strata_dir(arg: str | None) -> Path:
-    d = Path(arg or os.environ.get("STRATA_DIR") or HERE.parent / "Strata").expanduser().resolve()
-    if not d.is_dir():
-        sys.exit(f"Strata folder {d} not found: pass --strata-dir or set STRATA_DIR")
-    return d
+    explicit = arg or os.environ.get("STRATA_DIR")
+    if explicit:
+        d = Path(explicit).expanduser().resolve()
+        if not d.is_dir():
+            sys.exit(f"Strata folder {d} not found: pass --strata-dir or set STRATA_DIR")
+        return d
+    d = (HERE.parent / "Strata").resolve()
+    if d.is_dir():
+        return d
+    if WINDOWS:
+        return Path.home()  # Current Strata Terminal discovers installed configs through its CLI.
+    sys.exit(f"Strata folder {d} not found: pass --strata-dir or set STRATA_DIR")
 
 
 def start_command(sdir: Path, cfg: Path, port: int) -> dict:
-    """How Strata is started for this run config: the command of the run-<model>.sh Strata's setup wrote next to it
-    (the same server, config and port as when you start it yourself), without --open (no browser from LM Studio).
-    Without a run script: the same command, built from the Strata folder's .venv."""
+    """Start a current Strata Terminal profile in the foreground, or retain the legacy Linux run-script path."""
+    exe = strata_cli_exe()
+    if exe:
+        return {"argv": [exe, "serve", "--profile", str(cfg), "--host", "127.0.0.1",
+                         "--port", str(port), "--output", "jsonl"],
+                "cwd": str(cfg.parent), "from": "strata serve --profile"}
     script = sdir / ("run-" + cfg.stem[len("strata-"):] + ".sh")
     if script.is_file():
         cwd, argv = str(sdir), None
@@ -223,30 +245,62 @@ def start_command(sdir: Path, cfg: Path, port: int) -> dict:
                 argv = [x for x in w[1:] if x != "--open"]
         if argv:
             return {"argv": argv, "cwd": cwd, "from": str(script)}
+    if WINDOWS:
+        sys.exit("Strata Terminal CLI not found. Ensure strata.exe is on PATH or set STRATA_EXE to its full path.")
     py = sdir / ".venv" / "bin" / "python"
     return {"argv": [str(py), str(sdir / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg),
                      "--port", str(port)], "cwd": str(sdir), "from": "built (no run script)"}
 
 
+def installed_configs(sdir: Path, paths: list[str]) -> list[Path]:
+    if paths:
+        return [Path(p).expanduser().resolve() for p in paths]
+    local = sorted(sdir.glob("strata-*.json"))
+    if local:
+        return local
+    exe = strata_cli_exe()
+    if exe:
+        try:
+            result = subprocess.run([exe, "models", "list", "--installed", "--output", "json"],
+                                    capture_output=True, text=True, timeout=90, check=False)
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                return [Path(row["source_config"]).expanduser().resolve()
+                        for row in data.get("models", []) if row.get("source_config")]
+            detail = (result.stderr or result.stdout).strip()[-1200:]
+            if detail:
+                print(f"  WARN     strata models list failed: {detail}")
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            print(f"  WARN     could not query Strata's installed model list: {exc}")
+    return []
+
+
 def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]:
-    """The Strata models, from the run configs Strata's setup writes (strata-*.json in the Strata folder)."""
-    files = [Path(p).resolve() for p in paths] if paths else sorted(sdir.glob("strata-*.json"))
+    """Discover legacy config files or query the installed Strata Terminal model inventory."""
+    files = installed_configs(sdir, paths)
     models = []
     for f in files:
-        c = json.loads(f.read_text())
-        a = c.get("args", [])
-        if "--native" not in a or not c.get("model_name"):
-            print(f"  skipped   {f} (no --native model or model_name)")
+        try:
+            c = json.loads(f.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            print(f"  skipped   {f} ({exc})")
             continue
+        a = c.get("args", [])
+        if not isinstance(a, list) or "--native" not in a or a.index("--native") + 1 >= len(a):
+            print(f"  skipped   {f} (no --native model path)")
+            continue
+        name = c.get("model_name") or f.stem.removeprefix("strata-")
         host = c.get("host") or "127.0.0.1"
-        mmproj = (c.get("vision") or {}).get("mmproj") if "--vision" in a else None
+        vision = c.get("vision") or {}
+        mmproj = vision.get("mmproj") if isinstance(vision, dict) and "--vision" in a else None
         port = int(c.get("port", 8080))
-        models.append({"gguf": a[a.index("--native") + 1], "name": c["model_name"],
+        models.append({"gguf": a[a.index("--native") + 1], "name": name,
                        "url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}",
                        "api_key": c.get("api_key"), "start": start_command(sdir, f, port) if manage else None,
                        "config": str(f), "mmproj": mmproj})
     if not models:
-        sys.exit(f"no Strata run config (strata-*.json) in {sdir}: run Strata's setup first, or pass --config")
+        sys.exit("no installed Strata model configs found. Run 'strata models list --installed' and check the install; "
+                 "pass --config to select a specific config.")
     return models
 
 
@@ -265,9 +319,9 @@ def install(a) -> None:
     fb = fallback_backend(home, a.fallback)
     sdir = strata_dir(a.strata_dir)
     models = run_configs(sdir, a.config, manage=not a.no_manage)
-    python = a.python or str(HERE / ".venv" / "bin" / "python")
+    python = a.python or str(HERE / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python"))
     if not Path(python).is_file():
-        sys.exit(f"{python} not found: run ./install.sh (it creates the venv with uv)")
+        sys.exit(f"{python} not found: run uv sync first (the project virtual environment is required)")
     dest = dest_dir(home)
     print(f"backend {dest}\n  (llama.cpp for other models: {fb.name})")
     for old in our_backends(home):
@@ -284,23 +338,35 @@ def install(a) -> None:
         "description": f"Runs Strata models on a running Strata server; other GGUF models go to llama.cpp ({fb.name})",
         "releaseNotes": [{"version": VERSION, "releaseNotes": "- First build of the Strata bridge\n"}]}]]) + "\n").encode())
 
-    libs = sorted(p.name for p in fb.iterdir() if p.name not in OWN_FILES and p.name != "llama-server"
-                  and not p.name.startswith(("llama-server.", BRIDGE)))
+    libs = sorted(p.name for p in fb.iterdir() if p.is_file() and p.name not in OWN_FILES
+                  and p.name != FALLBACK_LLAMA and not p.name.startswith(("llama-server.", BRIDGE))
+                  and (p.suffix.lower() in ((".dll", ".node") if WINDOWS else (".so", ".node"))
+                       or (not WINDOWS and ".so." in p.name)))
+    art_files = [{"relative_path": n, "executable": False} for n in libs]
+    if WINDOWS:
+        art_files += [{"relative_path": BRIDGE_SCRIPT, "executable": False},
+                      {"relative_path": "windows_support.py", "executable": False}]
+    art_files += [{"relative_path": BRIDGE, "executable": True}]
     art = {"schema_version": 1, "runtime_kind": "llama-server", "executable_relative_path": BRIDGE,
-           "files": [{"relative_path": n, "executable": False} for n in libs if n.endswith((".so", ".node"))
-                     or ".so." in n] + [{"relative_path": BRIDGE, "executable": True}]}
+           "files": art_files}
     write(dest / "engine-protocol-server-artifacts.json", (json.dumps(art, indent=2) + "\n").encode())
 
-    src = BRIDGE_SRC.read_text().split("\n", 1)[1]           # the source without its #! line
-    write(dest / BRIDGE, f"#!{python} -I\n{src}".encode(), 0o755)
-    cfg = {"fallback_backend": str(fb), "log_dir": str(dest), "wait_for_strata_s": a.wait_for_strata,
-           "stop_on_unload": not a.keep_strata_running,
+    if WINDOWS:
+        write(dest / BRIDGE_SCRIPT, BRIDGE_SRC.read_bytes())
+        write(dest / BRIDGE_PYTHON, (str(Path(python).resolve()) + "\n").encode())
+        write(dest / "windows_support.py", (HERE / "bridge" / "windows_support.py").read_bytes())
+        build_windows_launcher(dest / BRIDGE)
+    else:
+        src = BRIDGE_SRC.read_text().split("\n", 1)[1]
+        write(dest / BRIDGE, f"#!{python} -I\n{src}".encode(), 0o755)
+    cfg = {"fallback_backend": str(fb), "fallback_exe": FALLBACK_EXE, "log_dir": str(dest),
+           "wait_for_strata_s": a.wait_for_strata, "stop_on_unload": not a.keep_strata_running,
            "models": [{k: v for k, v in x.items() if k != "config"} for x in models]}
     write(dest / "strata-bridge.json", (json.dumps(cfg, indent=2) + "\n").encode())
 
-    for n in libs:                                          # the libraries LM Studio may load for this engine
+    for n in libs:
         share(dest / n, fb / n)
-    share(dest / FALLBACK_EXE, fb / "llama-server")          # runs the other models, with those libraries
+    share(dest / FALLBACK_EXE, fb / FALLBACK_LLAMA)
     for p in dest.iterdir():                                # files left from another llama.cpp version
         if not p.is_dir() and p.name not in libs and p.name not in OWN_FILES and p.name != FALLBACK_EXE:
             p.unlink()
@@ -326,15 +392,20 @@ def install(a) -> None:
                 link(folder / (proj.name if proj.name.startswith("mmproj") else "mmproj-" + proj.name), proj)
             else:
                 print(f"  skipped   {proj}: missing, so LM Studio will not send this model images")
-        for p in folder.iterdir():         # a link that is no longer wanted (a dropped vision projector)
-            if p.is_symlink() and p.name not in {q.name for q in parts} and not (
-                    x.get("mmproj") and Path(x["mmproj"]).is_file() and os.path.samefile(p, x["mmproj"])):
+        expected = {q.name for q in parts}
+        if x.get("mmproj") and Path(x["mmproj"]).is_file():
+            proj_name = Path(x["mmproj"]).name
+            expected.add(proj_name if proj_name.startswith("mmproj") else "mmproj-" + proj_name)
+        for p in folder.iterdir():
+            if p.is_file() and p.name not in expected and (p.is_symlink() or WINDOWS):
                 p.unlink()
                 say("removed", p)
     prune_models(home, keep=wanted)
 
-    if not a.no_patch_strata:
+    if not a.no_patch_strata and not WINDOWS and (sdir / "serve" / "server.py").is_file():
         patch_strata(sdir)
+    elif WINDOWS:
+        print("  note     skipped legacy Strata /v1/models source patch; current Terminal exposes the model API")
 
     if a.select:
         if selected_gguf(home) == dest.name:
@@ -360,7 +431,7 @@ def patch_strata(sdir: Path) -> None:
 
 
 def prune_models(home: Path, keep: set[Path]) -> None:
-    """Remove the model links (only links) under models/strata/ that are not wanted, and emptied folders."""
+    """Remove bridge-managed links below models/strata/; on Windows entries are hard links."""
     root = home / "models" / "strata"
     if not root.is_dir():
         return
@@ -368,7 +439,7 @@ def prune_models(home: Path, keep: set[Path]) -> None:
         if folder in keep:
             continue
         for p in folder.iterdir():
-            if p.is_symlink():
+            if p.is_symlink() or (WINDOWS and p.is_file()):
                 p.unlink()
                 say("removed", p)
         if not any(folder.iterdir()):
@@ -455,7 +526,13 @@ def print_settings(home: Path, models: list[dict], only_problems: bool) -> None:
 
 
 def running(pid: int) -> bool:
-    """Running and not a zombie (a stopped process stays one until its parent reaps it)."""
+    """Return whether the recorded process ID is still live."""
+    if WINDOWS:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except (OSError, ValueError):
+            return False
     try:
         return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, ValueError, IndexError):
@@ -463,9 +540,12 @@ def running(pid: int) -> bool:
 
 
 def managed_strata(d: Path) -> dict | None:
-    """The Strata server the bridge started (run/managed.json), if it still runs."""
+    """The Strata server started by the bridge, if its PID still identifies a Strata foreground server."""
     try:
         m = json.loads((d / "run" / "managed.json").read_text())
+        if WINDOWS:
+            from bridge.windows_support import is_strata_process, process_command_line
+            return m if running(m["pid"]) and is_strata_process(process_command_line(m["pid"])) else None
         cmd = Path(f"/proc/{m['pid']}/cmdline").read_bytes()
         return m if b"serve/server.py" in cmd and running(m["pid"]) else None
     except (OSError, ValueError, KeyError):
@@ -476,10 +556,14 @@ def stop_managed(d: Path) -> None:
     m = managed_strata(d)
     if not m:
         return
-    try:
-        os.killpg(m["pid"], signal.SIGTERM)                  # its own session, started by the bridge
-    except OSError:
-        pass
+    if WINDOWS:
+        from bridge.windows_support import terminate_process_tree
+        terminate_process_tree(m["pid"])
+    else:
+        try:
+            os.killpg(m["pid"], signal.SIGTERM)
+        except OSError:
+            pass
     for _ in range(600):
         if not running(m["pid"]):
             break
@@ -532,8 +616,14 @@ def status(a) -> None:
         broken = [p.name for p in d.iterdir() if p.is_symlink() and not p.exists()]
         if broken:
             print(f"  broken links   {', '.join(broken)}: run ./install.sh")
-        exe = (d / BRIDGE).read_text().split("\n", 1)[0][2:].split()[0]
-        print(f"bridge python    {exe} ({'ok' if Path(exe).is_file() else 'missing: run ./install.sh'})")
+        if WINDOWS:
+            py_file = d / BRIDGE_PYTHON
+            py = py_file.read_text().strip() if py_file.is_file() else ""
+            print(f"bridge launcher  {BRIDGE} ({'ok' if (d / BRIDGE).is_file() else 'missing: reinstall'})")
+            print(f"bridge python    {py or '?'} ({'ok' if py and Path(py).is_file() else 'missing: reinstall'})")
+        else:
+            exe = (d / BRIDGE).read_text().split("\n", 1)[0][2:].split()[0]
+            print(f"bridge python    {exe} ({'ok' if Path(exe).is_file() else 'missing: run ./install.sh'})")
         mode = ("not managed (you start Strata)" if not any(x.get("start") for x in cfg["models"]) else
                 "started and swapped by the bridge" + ("" if cfg.get("stop_on_unload", True) else
                                                        ", kept running after unload"))
@@ -588,6 +678,18 @@ def main() -> None:
     {"install": install, "uninstall": uninstall, "status": status}[a.cmd](a)
     if a.cmd != "status":
         print(f"{changes} change(s)." if changes else "Nothing to change.")
+
+
+def build_windows_launcher(output: Path) -> None:
+    script = HERE / "windows" / "build-launcher.ps1"
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if not script.is_file() or not powershell:
+        sys.exit("Windows PowerShell is required to compile the native engine launcher.")
+    subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                    "-SourcePath", str(HERE / "windows" / "Launcher.cs"), "-OutputPath", str(output)],
+                   check=True)
+    if not output.is_file() or output.stat().st_size < 4096:
+        sys.exit("Windows launcher compilation did not produce a valid executable.")
 
 
 if __name__ == "__main__":

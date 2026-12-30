@@ -1,71 +1,72 @@
 # Strata Bridge
 
-Run [Strata](https://github.com/Niko1221/Strata) models inside LM Studio, and share them with your other devices
-over **LM Link**.
+Run [Strata](https://github.com/Niko1221/Strata) models inside LM Studio, then use them in [Bionic](https://lmstudio.ai/docs/bionic) as local models or share them with another linked device over **LM Link**.
 
-LM Studio can only run, list and share the models its own engines run. Strata is a separate engine with its own
-server, so LM Studio cannot see its models. Strata Bridge adds an engine named **Strata** to LM Studio: loading a
-Strata model in LM Studio starts Strata with that model (or uses a Strata server already serving it), and unloading
-it stops the server again. To LM Studio, and therefore to LM Link, a Strata model is an ordinary local model.
+LM Studio's engine protocol can register a separate inference runtime as an ordinary LM Studio model. Strata Bridge adds Strata GGUF models to that runtime, starts the matching Strata server when a model is loaded, and stops only the bridge-owned server when it is unloaded. Bionic uses the LM Studio runtime for local inference and can use models hosted on another linked device through LM Link.
 
-Developed against LM Studio 0.4.26 with the llama.cpp runtime 2.56.0 (CUDA 12) on Linux.
+This fork adds a Windows x64 NVIDIA CUDA 12 backend while retaining the original Linux implementation. The Windows port is experimental until exercised with the exact LM Studio runtime and Strata build on a real Windows machine.
 
-## Contents
+## Windows quick start (experimental)
 
-- [Requirements](#requirements)
-- [Quick start](#quick-start)
-- [How it works](#how-it-works)
-- [Installation options](#installation-options)
-- [Usage notes](#usage-notes)
-- [LM Studio settings](#lm-studio-settings)
-- [Strata's /v1/models patch](#stratas-v1models-patch)
-- [Updating Strata](#updating-strata)
-- [Uninstall](#uninstall)
-- [Limitations](#limitations)
-- [Troubleshooting](#troubleshooting)
-- [Development](#development)
-- [License](#license)
+### Requirements
 
-## Requirements
+- Windows 10/11 x64 and an NVIDIA GPU supported by the installed Strata build.
+- LM Studio's Windows x86_64 NVIDIA CUDA 12 llama.cpp runtime. The installer reuses that runtime's manifest and DLLs; it does not bundle CUDA or llama.cpp.
+- Strata Terminal installed with `strata.exe` available on PATH.
+- Python 3.10+ and [uv](https://docs.astral.sh/uv/). Install uv with `winget install --id astral-sh.uv -e` if needed.
+- Strata model storage and LM Studio's model folder on the same volume. The installer uses NTFS hard links to avoid duplicating multi-GB GGUF model files.
 
-- **Linux with an NVIDIA GPU.**
-- **LM Studio** with its **CUDA 12 llama.cpp runtime**. `~/.lmstudio/bin/lms runtime ls` must list a
-  `llama.cpp-linux-x86_64-nvidia-cuda12-avx2@…` runtime; install one from LM Studio's runtime settings or with
-  `~/.lmstudio/bin/lms runtime get 'llama.cpp:cuda12' -y`. The bridge borrows this runtime's libraries and uses its
-  `llama-server` for every non-Strata model.
-- **Strata**, installed with its own setup and at least one model, so that its folder holds a `strata-<model>.json`
-  run config and a `run-<model>.sh` script per model.
-- **[uv](https://docs.astral.sh/uv/getting-started/installation/)**, which provides the Python 3.12 the bridge runs
-  with. The bridge uses only the Python standard library.
+### Install
 
-## Quick start
+Open PowerShell in a clone of this repository:
 
-1. **Clone next to Strata.** The installer looks for Strata in `../Strata` by default.
+```powershell
+git clone https://github.com/marlucool/strata-lmstudio-bridge
+cd strata-lmstudio-bridge
+uv sync
+.\windows\install.ps1
+```
 
-   ```bash
-   cd /path/to/parent-of-Strata
-   git clone https://github.com/StephenGenusa/strata-lmstudio-bridge
-   cd strata-lmstudio-bridge
-   ./install.sh                     # or: ./install.sh --strata-dir /path/to/Strata
-   ```
+The installer asks Strata for `strata models list --installed --output json`, registers each discovered model, builds a native Windows launcher, and selects the Strata backend for GGUF. It does not rewrite your Strata model configs.
 
-   The installer creates the Strata engine, adds the Strata models to LM Studio's model list and selects Strata
-   as the GGUF engine. Any `WARN` line at the end names an LM Studio setting to change. Re-running it is safe; it
-   reports `Nothing to change.` when everything is in place.
+When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\\LMStudioHome'`.
 
-2. **Raise LM Studio's memory guardrail.** LM Studio estimates memory from file size and refuses large Strata
-   models with "insufficient system resources", although Strata keeps only part of a model on the GPU. Set
-   **Model Loading Guardrails → Custom → Memory Limit** to at least the size of your largest Strata model
-   (`./status.sh` prints it), or hold **Alt** and click **Load Anyway** for each load.
+### Use it in Bionic
 
-3. **Load a Strata model in LM Studio.** Strata starts with that model; you do not start it yourself. Chat in
-   LM Studio or use its server at `http://localhost:1234/v1`. Tool calls are supported, and models whose Strata run
-   config enables vision accept images.
+1. Close and reopen LM Studio and Bionic.
+2. Open a Bionic session's model picker and choose a Strata entry under **Local** models.
+3. To use a Strata model from another computer, enable model sharing on the host in LM Link; it appears as a **Remote** model on linked devices.
 
-4. **Share over LM Link.** On the machine running Strata, enable LM Link's **Allow loading models on this
-   machine**. Your other LM Link devices can then use the Strata models.
+Bionic documents local models, remote models from linked devices, and Secure Cloud models as its supported sources. It does not document arbitrary OpenAI-compatible URLs as entries in the model picker, which is why this project registers an LM Studio engine instead of only exposing an HTTP endpoint.
 
-`./status.sh` shows the state of everything; `./uninstall.sh` reverts all changes.
+### Windows management
+
+```powershell
+.\windows\status.ps1
+.\windows\install.ps1       # re-scan Strata model inventory
+.\windows\uninstall.ps1
+```
+
+The installer writes below LM Studio's `extensions\backends` and `models\strata` folders, plus a virtual environment inside this repository. Uninstall restores the previous GGUF engine selection and removes bridge-managed hard links. Do not delete or move this clone before uninstalling the backend.
+
+### Windows caveats
+
+- The custom engine uses LM Studio's unofficial engine-protocol manifest; LM Studio may change it without notice.
+- LM Studio's model-size guardrail treats Strata models like conventional GGUFs. Adjust it for large models where necessary.
+- Model files must support hard links: source and LM Studio model directories must be on the same volume. The installer fails rather than copying large files.
+- Strata models share one bridge-managed serving port. Selecting another Strata model swaps the server; only a server started by this bridge is stopped on unload.
+- Reasoning, tool calling, image input, switching, and cleanup need validation in Bionic on the installed model. The proxy forwards streamed chat and tool calls, but no live Windows/Bionic run has been performed yet.
+
+## Linux quick start
+
+The original Linux + NVIDIA CUDA 12 implementation remains supported. It requires LM Studio's Linux CUDA 12 llama.cpp backend, Strata with installed run configs, and uv. From a Linux clone:
+
+```bash
+uv sync
+./install.sh
+```
+
+The original shell installers and the Linux protocol adapter remain available below.
 
 ## How it works
 
