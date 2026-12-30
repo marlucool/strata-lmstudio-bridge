@@ -591,8 +591,14 @@ def unload(*_):
     threading.Thread(target=go).start()
 
 
-from windows_support import shutdown_signal_numbers
-for shutdown_signal in shutdown_signal_numbers(signal):
+if os.name == "nt":
+    shutdown_signals = (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None),
+                        getattr(signal, "SIGBREAK", None))
+else:
+    shutdown_signals = (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", None))
+for shutdown_signal in shutdown_signals:
+    if shutdown_signal is None:
+        continue
     try:
         signal.signal(shutdown_signal, unload)
     except (OSError, ValueError):
