@@ -120,6 +120,43 @@ def share(path: Path, src: Path) -> None:
     say("updated" if there else "linked", path)
 
 
+def sync_runtime_subdirectory(source_dir: Path, source_backend: Path, destination_backend: Path) -> None:
+    """Mirror a runtime-owned server folder, preserving unchanged hard links on repeat installs."""
+    source_backend = source_backend.resolve()
+    source_dir = source_dir.resolve()
+    try:
+        relative_root = source_dir.relative_to(source_backend)
+    except ValueError:
+        sys.exit(f"fallback server folder {source_dir} is outside runtime {source_backend}")
+    destination_root = destination_backend / relative_root
+    if destination_root.exists() and not destination_root.is_dir():
+        sys.exit(f"{destination_root} exists and is not a directory; refusing to replace it")
+
+    sources = sorted(path for path in source_dir.rglob("*") if path.is_file())
+    wanted = set()
+    for source in sources:
+        relative = source.relative_to(source_backend)
+        wanted.add(relative.as_posix())
+        target = destination_backend / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        share(target, source)
+
+    if destination_root.is_dir():
+        for existing in destination_root.rglob("*"):
+            if existing.is_file() and existing.relative_to(destination_backend).as_posix() not in wanted:
+                existing.unlink()
+                say("removed", existing)
+        directories = sorted(
+            (path for path in destination_root.rglob("*") if path.is_dir()),
+            key=lambda path: len(path.parts),
+            reverse=True,
+        )
+        for directory in directories:
+            if not any(directory.iterdir()):
+                directory.rmdir()
+                say("removed", directory)
+
+
 def remove_tree(path: Path) -> None:
     if path.is_dir():
         shutil.rmtree(path)
@@ -469,13 +506,7 @@ def install(a) -> None:
     for n in libs:
         share(dest / n, fb / n)
     if WINDOWS and fallback_server.parent != fb:
-        fallback_dest_dir = dest / fallback_server.parent.relative_to(fb)
-        if fallback_dest_dir.is_dir():
-            shutil.rmtree(fallback_dest_dir)
-        for source in sorted(p for p in fallback_server.parent.rglob("*") if p.is_file()):
-            target = dest / source.relative_to(fb)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            share(target, source)
+        sync_runtime_subdirectory(fallback_server.parent, fb, dest)
     else:
         share(dest / fallback_dest_relative, fallback_server)
     for p in dest.iterdir():                                # files left from another llama.cpp version
