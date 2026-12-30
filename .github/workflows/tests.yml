@@ -11,6 +11,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install uv used by the existing installer integration test
+        run: python -m pip install uv
       - run: python -m unittest discover -s tests -v
   windows:
     runs-on: windows-latest
@@ -19,6 +21,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Compile Python sources
+        run: python -m py_compile lmstudio_backend.py bridge/strata-bridge.py bridge/windows_support.py
       - name: Test Windows process helpers
         run: python -m unittest discover -s tests -p "test_windows_support.py" -v
       - name: Compile the native launcher
