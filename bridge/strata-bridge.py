@@ -31,8 +31,12 @@ def opt(name, default=None):
 
 
 model = opt("--model")
-real = os.path.realpath(model) if model else None
-strata = next((m for m in CFG["models"] if real and os.path.realpath(m["gguf"]) == real), None)
+if os.name == "nt":
+    from windows_support import same_file_path
+    strata = next((m for m in CFG["models"] if model and same_file_path(model, m["gguf"])), None)
+else:
+    real = os.path.realpath(model) if model else None
+    strata = next((m for m in CFG["models"] if real and os.path.realpath(m["gguf"]) == real), None)
 
 if strata is None:  # not a Strata model (or --help/--version): run LM Studio's real llama-server
     fallback = CFG.get("fallback_exe", "llama-server-fallback")
@@ -144,8 +148,8 @@ class Locked:
 def alive(pid):
     if os.name == "nt":
         try:
-            os.kill(int(pid), 0)
-            return True
+            from windows_support import is_process_running
+            return is_process_running(int(pid))
         except (OSError, TypeError, ValueError):
             return False
     try:

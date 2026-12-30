@@ -68,15 +68,26 @@ def write(path: Path, data: bytes, mode: int = 0o644) -> None:
 
 
 def link(path: Path, target: Path) -> None:
-    if path.is_symlink():
-        if os.readlink(path) == str(target):
-            return say("unchanged", path, True)
-        path.unlink()
+    """Expose model files without copying them; Windows uses hard links (no Developer Mode required)."""
+    if path.exists() or path.is_symlink():
+        try:
+            if path.is_file() and target.is_file() and os.path.samefile(path, target):
+                return say("unchanged", path, True)
+        except OSError:
+            pass
+        if path.is_symlink():
+            path.unlink()
+        else:
+            sys.exit(f"{path} exists and is not the same file as {target}: not touching it")
+    if WINDOWS:
+        try:
+            os.link(target, path)
+        except OSError as exc:
+            sys.exit(f"cannot hard-link {target} into {path}: Windows requires the Strata model and LM Studio "
+                     f"model folders to be on the same volume. Move one folder or use --config with a model "
+                     f"stored on the LM Studio volume. Original error: {exc}")
+    else:
         path.symlink_to(target)
-        return say("relinked", path)
-    if path.exists():
-        sys.exit(f"{path} exists and is not a link: not touching it")
-    path.symlink_to(target)
     say("linked", path)
 
 
@@ -324,6 +335,16 @@ def install(a) -> None:
         sys.exit(f"{python} not found: run uv sync first (the project virtual environment is required)")
     dest = dest_dir(home)
     print(f"backend {dest}\n  (llama.cpp for other models: {fb.name})")
+    if WINDOWS:
+        # Remove only model hard links that match source paths recorded by our previous manifests.
+        # This refreshes changed GGUF locations and removes models no longer present, without touching
+        # unrelated files a user may have placed under LM Studio's model directory.
+        for old in our_backends(home):
+            try:
+                old_cfg = json.loads((old / "strata-bridge.json").read_text())
+                remove_owned_model_files(home, old_cfg.get("models", []))
+            except (OSError, ValueError, TypeError):
+                pass
     for old in our_backends(home):
         if old != dest:                                     # a Strata backend of another version
             remove_tree(old)
@@ -565,13 +586,10 @@ def print_settings(home: Path, models: list[dict], only_problems: bool) -> None:
 
 
 def running(pid: int) -> bool:
-    """Return whether the recorded process ID is still live."""
+    """Return whether the recorded process ID is still live, without signalling it."""
     if WINDOWS:
-        try:
-            os.kill(int(pid), 0)
-            return True
-        except (OSError, ValueError):
-            return False
+        from bridge.windows_support import is_process_running
+        return is_process_running(int(pid))
     try:
         return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, ValueError, IndexError):

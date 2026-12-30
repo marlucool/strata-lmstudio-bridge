@@ -1,5 +1,7 @@
 """Small Windows-specific process and netstat helpers for the engine bridge."""
 from __future__ import annotations
+import ctypes
+import os
 import subprocess
 
 def parse_listener_pid(output: str, port: int) -> int | None:
@@ -40,3 +42,57 @@ def terminate_process_tree(pid: int) -> None:
     if pid > 0:
         subprocess.run(["taskkill.exe", "/PID", str(pid), "/T", "/F"],
                        capture_output=True, text=True, timeout=15, check=False)
+
+
+def is_process_running(pid: int) -> bool:
+    """Check process liveness without sending a signal that could terminate it on Windows."""
+    pid = int(pid)
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    from ctypes import wintypes
+
+    synchronize = 0x00100000
+    wait_object_0 = 0x00000000
+    wait_timeout = 0x00000102
+    invalid_handle_errors = {6, 87, 1168}
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    wait_for_single_object = kernel32.WaitForSingleObject
+    wait_for_single_object.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    wait_for_single_object.restype = wintypes.DWORD
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+
+    handle = open_process(synchronize, False, pid)
+    if not handle:
+        # Access denied is treated conservatively as "possibly alive" so callers never kill a
+        # process merely because Windows would not grant a query handle.
+        return ctypes.get_last_error() not in invalid_handle_errors
+    try:
+        result = wait_for_single_object(handle, 0)
+        if result == wait_object_0:
+            return False
+        if result == wait_timeout:
+            return True
+        return True
+    finally:
+        close_handle(handle)
+
+
+def same_file_path(left: str, right: str) -> bool:
+    """Compare file identity, including NTFS hard links; fall back to canonical path equality."""
+    try:
+        return os.path.samefile(left, right)
+    except (OSError, ValueError, TypeError):
+        return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
