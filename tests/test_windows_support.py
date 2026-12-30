@@ -1,7 +1,13 @@
 import unittest
-from bridge.windows_support import is_process_running, is_strata_process, parse_listener_pid, same_file_path
+from bridge.windows_support import is_process_running, is_strata_process, parse_listener_pid, same_file_path, startup_authorized
 
 class WindowsSupportTests(unittest.TestCase):
+    def test_startup_gate_accepts_only_launcher_release_byte(self):
+        self.assertTrue(startup_authorized(bytes((1,))))
+        self.assertFalse(startup_authorized(b""))
+        self.assertFalse(startup_authorized(b"\\\\x01"))
+        self.assertFalse(startup_authorized(bytes((0,))))
+
     def test_ipv4_listener(self):
         output = " TCP 127.0.0.1:8080 0.0.0.0:0 LISTENING 4412\n"
         self.assertEqual(parse_listener_pid(output, 8080), 4412)
