@@ -52,6 +52,7 @@ The installer writes below LM Studio's `extensions\backends` and `models\strata`
 ### Windows caveats
 
 - The custom engine uses LM Studio's unofficial engine-protocol manifest; LM Studio may change it without notice.
+- The fallback server is resolved from the selected runtime's `engine_protocol_server.executable_relative_path`, rather than assuming it lives in the runtime root. This supports custom runtimes such as Prism, which keeps `llama-server.exe` and its private DLLs in `prism/`.
 - LM Studio's model-size guardrail treats Strata models like conventional GGUFs. Adjust it for large models where necessary.
 - Model files must support hard links: source and LM Studio model directories must be on the same volume. The installer resolves source symlinks (for example, model-cache snapshots) before hard-linking and fails rather than copying large files.
 - Strata models share one bridge-managed serving port. Selecting another Strata model swaps the server; only a server started by this bridge is stopped on unload.
