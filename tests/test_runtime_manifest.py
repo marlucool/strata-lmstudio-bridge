@@ -5,6 +5,64 @@ from pathlib import Path
 import lmstudio_backend
 
 
+class StrataCliWindowsTests(unittest.TestCase):
+    def test_finds_standard_terminal_cmd_outside_stale_path(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "Strata"
+            bin_dir = root / "terminal" / "current" / "bin"
+            bin_dir.mkdir(parents=True)
+            wrapper = bin_dir / "strata.cmd"
+            wrapper.write_text("@echo off\\r\\n", encoding="ascii")
+            with mock.patch.object(lmstudio_backend.shutil, "which", return_value=None):
+                found = lmstudio_backend.strata_cli_exe(
+                    environ={"LOCALAPPDATA": folder},
+                    windows=True,
+                )
+            self.assertEqual(found, str(wrapper))
+
+    def test_strata_data_dir_override_is_searched_before_local_appdata(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "custom-data"
+            bin_dir = root / "terminal" / "current" / "bin"
+            bin_dir.mkdir(parents=True)
+            wrapper = bin_dir / "strata.cmd"
+            wrapper.write_text("@echo off\\r\\n", encoding="ascii")
+            with mock.patch.object(lmstudio_backend.shutil, "which", return_value=None):
+                found = lmstudio_backend.strata_cli_exe(
+                    environ={"STRATA_DATA_DIR": str(root), "LOCALAPPDATA": str(Path(folder) / "other")},
+                    windows=True,
+                )
+            self.assertEqual(found, str(wrapper))
+
+    def test_cmd_launcher_is_run_through_cmd_exe(self):
+        command = lmstudio_backend.strata_cli_command(
+            r"C:\\Users\\Example\\Strata\\strata.cmd",
+            ["models", "list", "--installed", "--output", "json"],
+            windows=True,
+            environ={"COMSPEC": r"C:\\Windows\\System32\\cmd.exe"},
+        )
+        self.assertEqual(command[:3], [r"C:\\Windows\\System32\\cmd.exe", "/d", "/c"])
+        self.assertIn("strata.cmd", command[3])
+        self.assertIn("models", command[3])
+
+    def test_native_executable_does_not_use_cmd_wrapper(self):
+        command = lmstudio_backend.strata_cli_command(
+            r"C:\\Strata\\strata.exe",
+            ["serve", "--profile", "C:\\Models\\strata-qwen.json"],
+            windows=True,
+        )
+        self.assertEqual(command[0], r"C:\\Strata\\strata.exe")
+        self.assertEqual(command[1:3], ["serve", "--profile"])
+
+
 class BackendManifestPathTests(unittest.TestCase):
     def test_resolves_prism_nested_server_from_runtime_manifest(self):
         with tempfile.TemporaryDirectory() as folder:
