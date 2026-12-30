@@ -11,11 +11,22 @@ it uses a Strata that already serves it, starts Strata (with the command of that
 --open) when none runs, and swaps a Strata that serves another model. When LM Studio unloads the model, a Strata the
 bridge started is stopped; one you started yourself keeps running. The engine of a model swapped out exits, which
 makes LM Studio drop that model, as it does when it replaces one model with another."""
-import fcntl, http.client, json, os, signal, subprocess, sys, threading, time
+import http.client, json, os, signal, subprocess, sys, threading, time
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.realpath(sys.argv[0]))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+if os.name == "nt" and os.environ.pop("STRATA_BRIDGE_START_GATE", "") == "1":
+    # The native launcher attaches this process to its cleanup job before releasing startup.
+    from windows_support import startup_authorized
+    if not startup_authorized(sys.stdin.buffer.read(1)):
+        raise SystemExit("Strata Bridge launcher exited before authorizing startup.")
 CFG = json.load(open(os.path.join(HERE, "strata-bridge.json")))
 args = sys.argv[1:]
 
@@ -25,13 +36,31 @@ def opt(name, default=None):
 
 
 model = opt("--model")
-real = os.path.realpath(model) if model else None
-strata = next((m for m in CFG["models"] if real and os.path.realpath(m["gguf"]) == real), None)
+if os.name == "nt":
+    from windows_support import same_file_path
+    strata = next((m for m in CFG["models"] if model and same_file_path(model, m["gguf"])), None)
+else:
+    real = os.path.realpath(model) if model else None
+    strata = next((m for m in CFG["models"] if real and os.path.realpath(m["gguf"]) == real), None)
 
 if strata is None:  # not a Strata model (or --help/--version): run LM Studio's real llama-server
-    exe = os.path.join(HERE, "llama-server-fallback")    # the installer's copy, next to its libraries: it stays
-    if not os.path.isfile(exe):                           # when LM Studio deletes that llama.cpp version
-        exe = os.path.join(CFG["fallback_backend"], "llama-server")
+    fallback = CFG.get("fallback_exe", "llama-server-fallback")
+    exe = os.path.join(HERE, fallback)
+    if not os.path.isfile(exe):
+        exe = os.path.join(CFG["fallback_backend"], "llama-server.exe" if os.name == "nt" else "llama-server")
+    if os.name == "nt":
+        env = os.environ.copy()
+        runtime = CFG.get("fallback_backend", "")
+        vendor = os.path.join(os.path.dirname(runtime), "vendor")
+        extra = [runtime]
+        if os.path.isdir(vendor):
+            for name in os.listdir(vendor):
+                folder = os.path.join(vendor, name)
+                if os.path.isdir(folder):
+                    extra.extend([folder, os.path.join(folder, "bin")])
+        env["PATH"] = os.pathsep.join([item for item in extra if os.path.isdir(item)] + [env.get("PATH", "")])
+        result = subprocess.run([exe] + args, cwd=HERE, env=env, check=False)
+        raise SystemExit(result.returncode)
     os.execv(exe, [exe] + args)
 
 LOG = open(os.path.join(CFG.get("log_dir", HERE), "strata-bridge.log"), "a", buffering=1)
@@ -93,17 +122,41 @@ port = url.port or 80
 
 class Locked:
     def __enter__(self):
-        self.f = open(os.path.join(RUN, "lock"), "w")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
+        self.f = open(os.path.join(RUN, "lock"), "a+b")
+        if os.name == "nt":
+            import msvcrt
+            self.f.seek(0, os.SEEK_END)
+            if self.f.tell() == 0:
+                self.f.write(bytes((0,)))
+                self.f.flush()
+            while True:
+                try:
+                    self.f.seek(0)
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        else:
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
 
     def __exit__(self, *a):
-        fcntl.flock(self.f, fcntl.LOCK_UN)
+        if os.name == "nt":
+            import msvcrt
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(self.f, fcntl.LOCK_UN)
         self.f.close()
 
 
 def alive(pid):
-    """Running, and not a zombie: a stopped Strata stays a zombie until its parent (often another engine of this
-    bridge, which never waits for it) reaps it, and kill(pid, 0) still succeeds on one."""
+    if os.name == "nt":
+        try:
+            from windows_support import is_process_running
+            return is_process_running(int(pid))
+        except (OSError, TypeError, ValueError):
+            return False
     try:
         return open(f"/proc/{int(pid)}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, TypeError, ValueError, IndexError):
@@ -111,6 +164,12 @@ def alive(pid):
 
 
 def cmdline(pid):
+    if os.name == "nt":
+        try:
+            from windows_support import process_command_line
+            return [process_command_line(int(pid)).encode("utf-8", "replace")]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
     try:
         return open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
     except OSError:
@@ -118,11 +177,24 @@ def cmdline(pid):
 
 
 def is_strata(pid):
+    if os.name == "nt":
+        try:
+            from windows_support import is_strata_process, process_command_line
+            return is_strata_process(process_command_line(int(pid)))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
     return any(a.endswith(b"serve/server.py") for a in cmdline(pid))
 
 
 def listener(p):
-    """The process listening on 127.0.0.1/0.0.0.0:p (from /proc), or None."""
+    if os.name == "nt":
+        try:
+            from windows_support import parse_listener_pid
+            result = subprocess.run(["netstat.exe", "-ano", "-p", "tcp"], capture_output=True,
+                                    text=True, timeout=5, check=False)
+            return parse_listener_pid(result.stdout, p)
+        except (OSError, subprocess.SubprocessError):
+            return None
     inodes = set()
     for f in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -140,7 +212,6 @@ def listener(p):
                 return int(pid)
         except OSError:
             continue
-    return None
 
 
 def managed():
@@ -152,23 +223,36 @@ def managed():
 
 
 def stop(pid, why):
-    """Stop a Strata server the way closing its window does (SIGTERM; it ends its engine), SIGKILL after 60 s."""
+    """Stop the requested Strata process; on Windows only terminate the identified process tree."""
     log(f"stopping Strata (pid {pid}): {why}")
     own = (managed() or {}).get("pid") == pid
-    try:
-        os.killpg(pid, signal.SIGTERM) if own else os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
-    for _ in range(600):
-        if not alive(pid):
-            break
-        time.sleep(0.1)
-    else:
-        log(f"Strata (pid {pid}) did not stop in 60 s: killing it")
+    if os.name == "nt":
         try:
-            os.killpg(pid, signal.SIGKILL) if own else os.kill(pid, signal.SIGKILL)
+            os.kill(pid, signal.CTRL_BREAK_EVENT)
+        except (OSError, ValueError, AttributeError):
+            pass
+        for _ in range(50):
+            if not alive(pid):
+                break
+            time.sleep(0.1)
+        if alive(pid):
+            from windows_support import terminate_process_tree
+            terminate_process_tree(pid)
+    else:
+        try:
+            os.killpg(pid, signal.SIGTERM) if own else os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+        for _ in range(600):
+            if not alive(pid):
+                break
+            time.sleep(0.1)
+        else:
+            log(f"Strata (pid {pid}) did not stop in 60 s: killing it")
+            try:
+                os.killpg(pid, signal.SIGKILL) if own else os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
     if own:
         try:
             os.remove(MANAGED)
@@ -179,9 +263,17 @@ def stop(pid, why):
 def start():
     s = strata.get("start")
     out = open(os.path.join(RUN, f"strata-{strata['name']}.log"), "a")
-    p = subprocess.Popen(s["argv"], cwd=s.get("cwd"), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                         start_new_session=True)              # its own session: it outlives this engine's process
-    json.dump({"pid": p.pid, "model": strata["name"]}, open(MANAGED, "w"))
+    if os.name == "nt":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        if not CFG.get("stop_on_unload", True):
+            flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
+        options = {"creationflags": flags}
+    else:
+        options = {"start_new_session": True}
+    p = subprocess.Popen(s["argv"], cwd=s.get("cwd"), stdin=subprocess.DEVNULL,
+                         stdout=out, stderr=subprocess.STDOUT, **options)
+    json.dump({"pid": p.pid, "model": strata["name"], "started_at": time.time()},
+              open(MANAGED, "w"))
     log(f"started Strata (pid {p.pid}) for {strata['name']}: {' '.join(s['argv'])}")
 
 
@@ -500,7 +592,19 @@ def unload(*_):
     threading.Thread(target=go).start()
 
 
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(s, unload)
+if os.name == "nt":
+    shutdown_signals = (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None),
+                        getattr(signal, "SIGBREAK", None))
+else:
+    shutdown_signals = (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", None))
+for shutdown_signal in shutdown_signals:
+    if shutdown_signal is None:
+        continue
+    try:
+        signal.signal(shutdown_signal, unload)
+    except (OSError, ValueError):
+        # The wrapper's Windows job object remains the final cleanup guarantee when a
+        # particular signal cannot be installed on the current interpreter.
+        pass
 srv.serve_forever()
 log("exited")
