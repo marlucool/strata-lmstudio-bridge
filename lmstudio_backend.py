@@ -20,6 +20,7 @@ import argparse
 import filecmp
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -81,7 +82,10 @@ def link(path: Path, target: Path) -> None:
             sys.exit(f"{path} exists and is not the same file as {target}: not touching it")
     if WINDOWS:
         try:
-            os.link(target, path)
+            source = target.resolve(strict=True)
+            if not source.is_file():
+                sys.exit(f"model source is not a regular file: {target}")
+            os.link(source, path)
         except OSError as exc:
             sys.exit(f"cannot hard-link {target} into {path}: Windows requires the Strata model and LM Studio "
                      f"model folders to be on the same volume. Move one folder or use --config with a model "
@@ -96,13 +100,15 @@ def share(path: Path, src: Path) -> None:
     extra space, and it stays when LM Studio deletes that llama.cpp version after an update), a real copy across file
     systems, or for a symlink (libfoo.so -> libfoo.so.0.6.0) the same relative symlink."""
     there = path.exists() or path.is_symlink()
-    if src.is_symlink():
+    if src.is_symlink() and not WINDOWS:
         if path.is_symlink() and os.readlink(path) == os.readlink(src):
             return say("unchanged", path, True)
         if there:
             path.unlink()
         path.symlink_to(os.readlink(src))
         return say("updated" if there else "linked", path)
+    if WINDOWS and src.is_symlink():
+        src = src.resolve(strict=True)
     if path.is_file() and not path.is_symlink() and (os.path.samefile(path, src) or filecmp.cmp(path, src, False)):
         return say("unchanged", path, True)
     if there:
@@ -178,7 +184,7 @@ def fallback_backend(home: Path, arg: str | None) -> Path:
             except (OSError, ValueError, KeyError):
                 cand = None
         if cand is None or not cand.is_dir():
-            pattern = ("llama.cpp-win-x86_64-nvidia-cuda12-avx2-*" if WINDOWS else
+            pattern = ("llama.cpp-win-x86_64-nvidia-*-*" if WINDOWS else
                        "llama.cpp-linux-x86_64-nvidia-cuda12-avx2-*")
             found = sorted(backends(home).glob(pattern), key=version_key)
             cand = found[-1] if found else None
@@ -277,7 +283,8 @@ def installed_configs(sdir: Path, paths: list[str]) -> list[Path]:
             if result.returncode == 0:
                 data = json.loads(result.stdout)
                 return [Path(row["source_config"]).expanduser().resolve()
-                        for row in data.get("models", []) if row.get("source_config")]
+                        for row in data.get("models", [])
+                        if row.get("source_config") and row.get("component_status") == "present"]
             detail = (result.stderr or result.stdout).strip()[-1200:]
             if detail:
                 print(f"  WARN     strata models list failed: {detail}")
@@ -301,11 +308,27 @@ def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]
             print(f"  skipped   {f} (no --native model path)")
             continue
         name = c.get("model_name") or f.stem.removeprefix("strata-")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+            print(f"  skipped   {f} (model_name must be a simple 1-128 character filename-safe slug)")
+            continue
+        native_arg = a[a.index("--native") + 1]
+        gguf = Path(native_arg).expanduser()
+        if not gguf.is_absolute() and isinstance(c.get("cwd"), str):
+            gguf = Path(c["cwd"]).expanduser() / gguf
+        gguf = gguf.resolve()
+        if not gguf.is_file():
+            print(f"  skipped   {f} (native GGUF is missing: {gguf})")
+            continue
         host = c.get("host") or "127.0.0.1"
         vision = c.get("vision") or {}
         mmproj = vision.get("mmproj") if isinstance(vision, dict) and "--vision" in a else None
+        if mmproj:
+            mmproj_path = Path(mmproj).expanduser()
+            if not mmproj_path.is_absolute() and isinstance(c.get("cwd"), str):
+                mmproj_path = Path(c["cwd"]).expanduser() / mmproj_path
+            mmproj = str(mmproj_path.resolve())
         port = int(c.get("port", 8080))
-        models.append({"gguf": a[a.index("--native") + 1], "name": name,
+        models.append({"gguf": str(gguf), "name": name,
                        "url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}",
                        "api_key": c.get("api_key"), "start": start_command(sdir, f, port) if manage else None,
                        "config": str(f), "mmproj": mmproj})
@@ -475,7 +498,10 @@ def remove_owned_model_files(home: Path, models: list[dict]) -> None:
     """Remove only model entries proven to be hard links/symlinks to paths recorded by this backend."""
     for model in models:
         try:
-            folder = home / "models" / "strata" / str(model["name"])
+            model_name = str(model["name"])
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model_name):
+                continue
+            folder = home / "models" / "strata" / model_name
             sources = shards(Path(model["gguf"]))
             projector = model.get("mmproj")
             if projector:

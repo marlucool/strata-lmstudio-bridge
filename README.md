@@ -11,7 +11,7 @@ This fork adds a Windows x64 NVIDIA CUDA 12 backend while retaining the original
 ### Requirements
 
 - Windows 10/11 x64 and an NVIDIA GPU supported by the installed Strata build.
-- LM Studio's Windows x86_64 NVIDIA CUDA 12 llama.cpp runtime. The installer reuses that runtime's manifest and DLLs; it does not bundle CUDA or llama.cpp.
+- LM Studio's Windows x86_64 NVIDIA CUDA llama.cpp runtime. The installer reuses the selected runtime's manifest and DLLs; it does not bundle CUDA or llama.cpp.
 - Strata Terminal installed with `strata.exe` available on PATH.
 - Python 3.10+ and [uv](https://docs.astral.sh/uv/). Install uv with `winget install --id astral-sh.uv -e` if needed.
 - Strata model storage and LM Studio's model folder on the same volume. The installer uses NTFS hard links to avoid duplicating multi-GB GGUF model files.
@@ -27,7 +27,7 @@ uv sync
 .\windows\install.ps1
 ```
 
-The installer asks Strata for `strata models list --installed --output json`, registers each discovered model, builds a native Windows launcher, and selects the Strata backend for GGUF. It does not rewrite your Strata model configs.
+The installer asks Strata for `strata models list --installed --output json`, registers only configs whose referenced model components are present, builds a native Windows launcher, and selects the Strata backend for GGUF. It does not rewrite your Strata model configs.
 
 When Strata is not on PATH, set `$env:STRATA_EXE` to the full path of `strata.exe` before installing. For a non-default LM Studio folder, use `.windows\install.ps1 -LmStudioHome 'D:\\LMStudioHome'`.
 
@@ -53,7 +53,7 @@ The installer writes below LM Studio's `extensions\backends` and `models\strata`
 
 - The custom engine uses LM Studio's unofficial engine-protocol manifest; LM Studio may change it without notice.
 - LM Studio's model-size guardrail treats Strata models like conventional GGUFs. Adjust it for large models where necessary.
-- Model files must support hard links: source and LM Studio model directories must be on the same volume. The installer fails rather than copying large files.
+- Model files must support hard links: source and LM Studio model directories must be on the same volume. The installer resolves source symlinks (for example, model-cache snapshots) before hard-linking and fails rather than copying large files.
 - Strata models share one bridge-managed serving port. Selecting another Strata model swaps the server; only a server started by this bridge is stopped on unload.
 - Reasoning, tool calling, image input, switching, and cleanup need validation in Bionic on the installed model. The proxy forwards streamed chat and tool calls, but no live Windows/Bionic run has been performed yet.
 
