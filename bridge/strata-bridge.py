@@ -24,7 +24,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 if os.name == "nt" and os.environ.pop("STRATA_BRIDGE_START_GATE", "") == "1":
     # The native launcher attaches this process to its cleanup job before releasing startup.
-    if sys.stdin.buffer.read(1) != b"\\x01":
+    if sys.stdin.buffer.read(1) != b"\x01":
         raise SystemExit("Strata Bridge launcher exited before authorizing startup.")
 CFG = json.load(open(os.path.join(HERE, "strata-bridge.json")))
 args = sys.argv[1:]
