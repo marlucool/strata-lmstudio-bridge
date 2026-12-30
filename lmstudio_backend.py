@@ -397,7 +397,7 @@ def install(a) -> None:
             proj_name = Path(x["mmproj"]).name
             expected.add(proj_name if proj_name.startswith("mmproj") else "mmproj-" + proj_name)
         for p in folder.iterdir():
-            if p.is_file() and p.name not in expected and (p.is_symlink() or WINDOWS):
+            if p.is_symlink() and p.name not in expected:
                 p.unlink()
                 say("removed", p)
     prune_models(home, keep=wanted)
@@ -431,7 +431,7 @@ def patch_strata(sdir: Path) -> None:
 
 
 def prune_models(home: Path, keep: set[Path]) -> None:
-    """Remove bridge-managed links below models/strata/; on Windows entries are hard links."""
+    """Remove obsolete symlinks; Windows hard links are removed only after comparing them to recorded sources."""
     root = home / "models" / "strata"
     if not root.is_dir():
         return
@@ -439,13 +439,52 @@ def prune_models(home: Path, keep: set[Path]) -> None:
         if folder in keep:
             continue
         for p in folder.iterdir():
-            if p.is_symlink() or (WINDOWS and p.is_file()):
+            if p.is_symlink():
                 p.unlink()
                 say("removed", p)
         if not any(folder.iterdir()):
             folder.rmdir()
             say("removed", folder)
     if not any(root.iterdir()):
+        root.rmdir()
+        say("removed", root)
+
+
+def remove_owned_model_files(home: Path, models: list[dict]) -> None:
+    """Remove only model entries proven to be hard links/symlinks to paths recorded by this backend."""
+    for model in models:
+        try:
+            folder = home / "models" / "strata" / str(model["name"])
+            sources = shards(Path(model["gguf"]))
+            projector = model.get("mmproj")
+            if projector:
+                source = Path(projector)
+                target_name = source.name if source.name.startswith("mmproj") else "mmproj-" + source.name
+                sources.append(source)
+                names = {p.name for p in shards(Path(model["gguf"]))}
+                names.add(target_name)
+            else:
+                names = {p.name for p in sources}
+            for source in sources:
+                target_name = source.name
+                if projector and source == Path(projector):
+                    target_name = Path(projector).name
+                    if not target_name.startswith("mmproj"):
+                        target_name = "mmproj-" + target_name
+                target = folder / target_name
+                try:
+                    if target.is_file() and source.is_file() and os.path.samefile(target, source):
+                        target.unlink()
+                        say("removed", target)
+                except OSError:
+                    continue
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+                say("removed", folder)
+        except (KeyError, OSError, TypeError, ValueError):
+            continue
+    root = home / "models" / "strata"
+    if root.is_dir() and not any(root.iterdir()):
         root.rmdir()
         say("removed", root)
 
@@ -585,6 +624,12 @@ def uninstall(a) -> None:
         say("selected", f"engine selection: {fb.name} for GGUF")
     for d in our_backends(home):
         stop_managed(d)                                     # a Strata you started yourself is not touched
+        if WINDOWS:
+            try:
+                old_cfg = json.loads((d / "strata-bridge.json").read_text())
+                remove_owned_model_files(home, old_cfg.get("models", []))
+            except (OSError, ValueError, TypeError):
+                pass
         remove_tree(d)
     prune_models(home, keep=set())
     path = strata_server_patch.server_py(a.strata_dir)       # only this project's own patch is taken out
