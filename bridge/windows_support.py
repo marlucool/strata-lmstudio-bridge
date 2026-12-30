@@ -2,6 +2,7 @@
 from __future__ import annotations
 import ctypes
 import os
+import signal
 import subprocess
 
 def parse_listener_pid(output: str, port: int) -> int | None:
@@ -96,3 +97,14 @@ def same_file_path(left: str, right: str) -> bool:
         return os.path.samefile(left, right)
     except (OSError, ValueError, TypeError):
         return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
+
+
+def shutdown_signal_numbers(module=signal) -> tuple[int, ...]:
+    """Return only signal constants supported by this Python/OS combination."""
+    names = ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK")
+    values = []
+    for name in names:
+        value = getattr(module, name, None)
+        if value is not None and value not in values:
+            values.append(int(value))
+    return tuple(values)

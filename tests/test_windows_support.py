@@ -92,5 +92,18 @@ class OwnedModelFileCleanupTests(unittest.TestCase):
             self.assertTrue(target.exists())
             self.assertTrue(os.path.samefile(source, target))
 
+class SignalCompatibilityTests(unittest.TestCase):
+    def test_windows_signal_set_does_not_require_sighup(self):
+        from types import SimpleNamespace
+        from bridge.windows_support import shutdown_signal_numbers
+        fake = SimpleNamespace(SIGTERM=15, SIGINT=2, SIGBREAK=21)
+        self.assertEqual(shutdown_signal_numbers(fake), (15, 2, 21))
+
+    def test_duplicate_signal_values_are_removed(self):
+        from types import SimpleNamespace
+        from bridge.windows_support import shutdown_signal_numbers
+        fake = SimpleNamespace(SIGTERM=15, SIGINT=2, SIGBREAK=15)
+        self.assertEqual(shutdown_signal_numbers(fake), (15, 2))
+
 if __name__ == "__main__":
     unittest.main()

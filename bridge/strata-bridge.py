@@ -591,7 +591,13 @@ def unload(*_):
     threading.Thread(target=go).start()
 
 
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(s, unload)
+from windows_support import shutdown_signal_numbers
+for shutdown_signal in shutdown_signal_numbers(signal):
+    try:
+        signal.signal(shutdown_signal, unload)
+    except (OSError, ValueError):
+        # The wrapper's Windows job object remains the final cleanup guarantee when a
+        # particular signal cannot be installed on the current interpreter.
+        pass
 srv.serve_forever()
 log("exited")
