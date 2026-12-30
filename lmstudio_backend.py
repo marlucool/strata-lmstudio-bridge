@@ -401,6 +401,36 @@ def start_command(sdir: Path, cfg: Path, port: int) -> dict:
                      "--port", str(port)], "cwd": str(sdir), "from": "built (no run script)"}
 
 
+def unavailable_model_diagnostics(rows: list[dict]) -> list[str]:
+    """Explain why Strata-listed model configs were not considered loadable."""
+    lines = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("component_status") == "present":
+            continue
+        model_id = str(row.get("id") or "(unknown model)")
+        status = str(row.get("component_status") or "unknown")
+        lines.append(f"  MODEL    {model_id}: Strata status is {status}")
+        if row.get("source_config"):
+            lines.append(f"           config: {row['source_config']}")
+        if row.get("error"):
+            lines.append(f"           error: {row['error']}")
+        missing = row.get("missing")
+        if isinstance(missing, list) and missing:
+            for item in missing[:16]:
+                if not isinstance(item, dict):
+                    continue
+                part = str(item.get("part") or "component")
+                filename = item.get("file")
+                state = str(item.get("status") or "missing")
+                lines.append(f"           {part}: {state}" + (f" ({filename})" if filename else ""))
+        issue_codes = row.get("issue_codes")
+        if isinstance(issue_codes, list) and issue_codes:
+            lines.append("           issue codes: " + ", ".join(str(code) for code in issue_codes[:16]))
+        if not missing and not row.get("error"):
+            lines.append(f"           inspect with: strata models inspect {model_id} --output json")
+    return lines
+
+
 def installed_configs(sdir: Path, paths: list[str]) -> list[Path]:
     if paths:
         return [Path(p).expanduser().resolve() for p in paths]
@@ -424,9 +454,14 @@ def installed_configs(sdir: Path, paths: list[str]) -> list[Path]:
                         if isinstance(row, dict):
                             status = str(row.get("component_status", "unknown"))
                             statuses[status] = statuses.get(status, 0) + 1
-                    print(f"  WARN     Strata CLI was found at {exe}, but it reported no present model configs "
-                          f"(models={len(rows)}, statuses={statuses or 'none'}). "
-                          f"Check 'strata models list --installed --output json' and its install folders.")
+                    if rows:
+                        print(f"  ERROR    Strata found {len(rows)} model config(s), but none are marked present "
+                              f"(statuses={statuses or 'unknown'}). The bridge will not register a model until "
+                              "Strata confirms its required files are available.")
+                        for line in unavailable_model_diagnostics(rows):
+                            print(line)
+                    else:
+                        print(f"  WARN     Strata CLI was found at {exe}, but it returned no installed model configs.")
                     install_dirs = data.get("install_dirs", []) if isinstance(data, dict) else []
                     if install_dirs:
                         print(f"  INFO     Strata searched: {', '.join(str(p) for p in install_dirs)}")
