@@ -70,5 +70,41 @@ class BackendManifestPathTests(unittest.TestCase):
                 )
 
 
+    def test_nested_runtime_copy_is_idempotent_and_prunes_stale_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source_backend = root / "source-runtime"
+            source_prism = source_backend / "prism"
+            destination_backend = root / "bridge-runtime"
+            source_prism.mkdir(parents=True)
+            server = source_prism / "llama-server.exe"
+            library = source_prism / "ggml-cuda.dll"
+            server.write_bytes(b"server")
+            library.write_bytes(b"library")
+
+            lmstudio_backend.sync_runtime_subdirectory(source_prism, source_backend, destination_backend)
+            target_server = destination_backend / "prism" / server.name
+            target_library = destination_backend / "prism" / library.name
+            self.assertTrue(target_server.is_file())
+            self.assertTrue(target_library.is_file())
+            self.assertTrue(__import__("os").path.samefile(server, target_server))
+
+            stale = destination_backend / "prism" / "old-runtime.dll"
+            stale.write_bytes(b"stale")
+            lmstudio_backend.sync_runtime_subdirectory(source_prism, source_backend, destination_backend)
+            self.assertTrue(__import__("os").path.samefile(server, target_server))
+            self.assertFalse(stale.exists())
+
+    def test_nested_runtime_copy_rejects_source_outside_backend(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaises(SystemExit):
+                lmstudio_backend.sync_runtime_subdirectory(
+                    root / "outside",
+                    root / "runtime",
+                    root / "destination",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
