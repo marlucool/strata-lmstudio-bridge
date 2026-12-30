@@ -5,6 +5,11 @@ import os
 import signal
 import subprocess
 
+def startup_authorized(token: bytes) -> bool:
+    """Accept only the one-byte release token sent after launcher job assignment."""
+    return token == bytes((1,))
+
+
 def parse_listener_pid(output: str, port: int) -> int | None:
     """Return the PID listening on a TCP port from netstat -ano output."""
     wanted = int(port)
