@@ -5,6 +5,42 @@ from pathlib import Path
 import lmstudio_backend
 
 
+class StrataDiscoveryDiagnosticsTests(unittest.TestCase):
+    def test_reports_exact_required_missing_components(self):
+        rows = [{
+            "id": "qwen4-35b-a3b-compact",
+            "component_status": "missing_or_invalid",
+            "source_config": r"C:\\Strata\\install\\strata-qwen4-35b-a3b-compact.json",
+            "missing": [
+                {"part": "engine", "file": "strata.exe", "status": "missing"},
+                {"part": "tokenizer/vocab", "file": "vocab.json", "status": "missing"},
+            ],
+            "issue_codes": ["COMPONENT_MISSING", "COMPONENT_MISSING"],
+        }]
+        lines = lmstudio_backend.unavailable_model_diagnostics(rows)
+        output = "\\n".join(lines)
+        self.assertIn("qwen4-35b-a3b-compact", output)
+        self.assertIn("engine: missing (strata.exe)", output)
+        self.assertIn("tokenizer/vocab: missing (vocab.json)", output)
+        self.assertIn("issue codes:", output)
+
+    def test_uses_inspect_command_when_strata_supplies_no_missing_list(self):
+        lines = lmstudio_backend.unavailable_model_diagnostics([{
+            "id": "test-model",
+            "component_status": "invalid",
+            "error": "run config is invalid",
+        }])
+        self.assertTrue(any("strata models inspect test-model --output json" in line for line in lines))
+
+    def test_ignores_present_model_rows(self):
+        self.assertEqual(
+            lmstudio_backend.unavailable_model_diagnostics([
+                {"id": "ok-model", "component_status": "present"}
+            ]),
+            [],
+        )
+
+
 class StrataCliWindowsTests(unittest.TestCase):
     def test_finds_standard_terminal_cmd_outside_stale_path(self):
         import tempfile
