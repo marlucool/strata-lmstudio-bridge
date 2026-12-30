@@ -523,8 +523,9 @@ def run_configs(sdir: Path, paths: list[str], manage: bool = True) -> list[dict]
                        "api_key": c.get("api_key"), "start": start_command(sdir, f, port) if manage else None,
                        "config": str(f), "mmproj": mmproj})
     if not models:
-        sys.exit("no installed Strata model configs found. Run 'strata models list --installed' and check the install; "
-                 "pass --config to select a specific config.")
+        sys.exit("no loadable Strata model configs found. If the Strata inventory listed a model as missing_or_invalid, "
+                 "review the component diagnostics above and run 'strata models inspect MODEL_ID --output json'. "
+                 "Repair the missing required model components in Strata before installing the bridge.")
     return models
 
 
