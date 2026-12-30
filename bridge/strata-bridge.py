@@ -22,6 +22,10 @@ from urllib.parse import urlsplit
 HERE = os.path.dirname(os.path.realpath(sys.argv[0]))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+if os.name == "nt" and os.environ.pop("STRATA_BRIDGE_START_GATE", "") == "1":
+    # The native launcher attaches this process to its cleanup job before releasing startup.
+    if sys.stdin.buffer.read(1) != b"\\x01":
+        raise SystemExit("Strata Bridge launcher exited before authorizing startup.")
 CFG = json.load(open(os.path.join(HERE, "strata-bridge.json")))
 args = sys.argv[1:]
 
@@ -258,7 +262,13 @@ def stop(pid, why):
 def start():
     s = strata.get("start")
     out = open(os.path.join(RUN, f"strata-{strata['name']}.log"), "a")
-    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    if os.name == "nt":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        if not CFG.get("stop_on_unload", True):
+            flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
+        options = {"creationflags": flags}
+    else:
+        options = {"start_new_session": True}
     p = subprocess.Popen(s["argv"], cwd=s.get("cwd"), stdin=subprocess.DEVNULL,
                          stdout=out, stderr=subprocess.STDOUT, **options)
     json.dump({"pid": p.pid, "model": strata["name"], "started_at": time.time()},
