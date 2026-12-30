@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import strata_server_patch
 
@@ -171,8 +171,33 @@ def version_key(d: Path) -> list[int]:
     return [int(x) for x in d.name.rsplit("-", 1)[-1].split(".") if x.isdigit()]
 
 
+def backend_server_executable(backend: Path, manifest: dict) -> tuple[str, Path]:
+    """Resolve the server executable declared by an LM Studio runtime manifest.
+
+    Custom runtimes can place llama-server in a private subdirectory (for example,
+    Prism uses prism/llama-server.exe) so assuming it is at the backend root is unsafe.
+    """
+    entry = manifest.get("engine_protocol_server") or {}
+    raw = entry.get("executable_relative_path") or FALLBACK_LLAMA
+    if not isinstance(raw, str) or not raw.strip():
+        sys.exit(f"{backend.name} has no valid engine_protocol_server.executable_relative_path")
+    normalized = raw.replace("\\", "/")
+    relative = PurePosixPath(normalized)
+    if (relative.is_absolute() or not relative.parts or ".." in relative.parts
+            or re.match(r"^[A-Za-z]:", normalized)):
+        sys.exit(f"{backend.name} declares an unsafe server executable path: {raw!r}")
+    executable = backend.joinpath(*relative.parts)
+    try:
+        executable.resolve(strict=False).relative_to(backend.resolve())
+    except ValueError:
+        sys.exit(f"{backend.name} server executable escapes its runtime folder: {raw!r}")
+    if not executable.is_file():
+        sys.exit(f"{executable} (declared by {backend.name}) is missing; repair or reinstall that LM Studio runtime")
+    return relative.as_posix(), executable
+
+
 def fallback_backend(home: Path, arg: str | None) -> Path:
-    """Find the matching LM Studio CUDA 12 runtime used for non-Strata GGUFs."""
+    """Find the LM Studio llama-server runtime used for non-Strata GGUFs."""
     if arg:
         cand = Path(arg) if os.sep in arg or (WINDOWS and "\\" in arg) else backends(home) / arg
     else:
@@ -189,12 +214,12 @@ def fallback_backend(home: Path, arg: str | None) -> Path:
             found = sorted(backends(home).glob(pattern), key=version_key)
             cand = found[-1] if found else None
     if cand is None or not (cand / "backend-manifest.json").is_file():
-        sys.exit("no matching NVIDIA CUDA 12 llama.cpp backend found: install it in LM Studio or pass --fallback")
+        sys.exit("no matching NVIDIA llama.cpp backend found: install one in LM Studio or pass --fallback")
     manifest = json.loads((cand / "backend-manifest.json").read_text())
     if manifest.get("engine") != "llama.cpp" or manifest.get("engine_protocol_server", {}).get("runtime_kind") != "llama-server":
         sys.exit(f"{cand.name} is not a llama.cpp engine-protocol backend")
-    server = cand / FALLBACK_LLAMA
-    if not server.is_file() or (not WINDOWS and server.stat().st_size < 4096):
+    _, server = backend_server_executable(cand, manifest)
+    if not WINDOWS and server.stat().st_size < 4096:
         sys.exit(f"{server} is missing or is not LM Studio's llama-server: reinstall that runtime")
     return cand
 
@@ -202,8 +227,17 @@ def fallback_backend(home: Path, arg: str | None) -> Path:
 def newer_llama(home: Path, fb: Path) -> Path | None:
     """A newer copy of the fallback llama.cpp runtime installed by LM Studio."""
     family = fb.name.rsplit("-", 1)[0]
-    found = [d for d in backends(home).glob(f"{family}-*") if d.name.rsplit("-", 1)[0] == family
-             and (d / FALLBACK_LLAMA).is_file()]
+    found = []
+    for folder in backends(home).glob(f"{family}-*"):
+        if folder.name.rsplit("-", 1)[0] != family:
+            continue
+        try:
+            manifest = json.loads((folder / "backend-manifest.json").read_text())
+            if manifest.get("engine") == "llama.cpp" and manifest.get("engine_protocol_server", {}).get("runtime_kind") == "llama-server":
+                backend_server_executable(folder, manifest)
+                found.append(folder)
+        except (OSError, ValueError, SystemExit):
+            continue
     best = max(found, key=version_key, default=None)
     return best if best is not None and version_key(best) > version_key(fb) else None
 
@@ -384,6 +418,12 @@ def install(a) -> None:
     dest.mkdir(exist_ok=True)
 
     m = json.loads((fb / "backend-manifest.json").read_text())
+    fallback_server_relative, fallback_server = backend_server_executable(fb, m)
+    fallback_dest_relative = (
+        FALLBACK_EXE if WINDOWS and fallback_server.parent == fb
+        else fallback_server_relative if WINDOWS
+        else FALLBACK_EXE
+    )
     m.update(name=NAME, version=VERSION, domains=["llm"],
              engine_protocol_server={"runtime_kind": "llama-server", "executable_relative_path": BRIDGE})
     write(dest / "backend-manifest.json", (json.dumps(m, indent=2) + "\n").encode())
@@ -393,7 +433,7 @@ def install(a) -> None:
         "releaseNotes": [{"version": VERSION, "releaseNotes": "- First build of the Strata bridge\n"}]}]]) + "\n").encode())
 
     libs = sorted(p.name for p in fb.iterdir() if p.is_file() and p.name not in OWN_FILES
-                  and p.name != FALLBACK_LLAMA and not p.name.startswith(("llama-server.", BRIDGE))
+                  and p != fallback_server and not p.name.startswith(("llama-server.", BRIDGE))
                   and (p.suffix.lower() in ((".dll", ".node") if WINDOWS else (".so", ".node"))
                        or (not WINDOWS and ".so." in p.name)))
     art_files = [{"relative_path": n, "executable": False} for n in libs]
@@ -404,7 +444,12 @@ def install(a) -> None:
                       {"relative_path": "strata-bridge.json", "executable": False}]
     art_files += [{"relative_path": BRIDGE, "executable": True}]
     if WINDOWS:
-        art_files += [{"relative_path": FALLBACK_EXE, "executable": True}]
+        if fallback_server.parent == fb:
+            art_files += [{"relative_path": FALLBACK_EXE, "executable": True}]
+        else:
+            for source in sorted(p for p in fallback_server.parent.rglob("*") if p.is_file()):
+                relative = source.relative_to(fb).as_posix()
+                art_files.append({"relative_path": relative, "executable": source == fallback_server})
     art = {"schema_version": 1, "runtime_kind": "llama-server", "executable_relative_path": BRIDGE,
            "files": art_files}
     write(dest / "engine-protocol-server-artifacts.json", (json.dumps(art, indent=2) + "\n").encode())
@@ -417,15 +462,24 @@ def install(a) -> None:
     else:
         src = BRIDGE_SRC.read_text().split("\n", 1)[1]
         write(dest / BRIDGE, f"#!{python} -I\n{src}".encode(), 0o755)
-    cfg = {"fallback_backend": str(fb), "fallback_exe": FALLBACK_EXE, "log_dir": str(dest),
+    cfg = {"fallback_backend": str(fb), "fallback_exe": fallback_dest_relative, "log_dir": str(dest),
            "wait_for_strata_s": a.wait_for_strata, "stop_on_unload": not a.keep_strata_running,
            "models": []}
 
     for n in libs:
         share(dest / n, fb / n)
-    share(dest / FALLBACK_EXE, fb / FALLBACK_LLAMA)
+    if WINDOWS and fallback_server.parent != fb:
+        fallback_dest_dir = dest / fallback_server.parent.relative_to(fb)
+        if fallback_dest_dir.is_dir():
+            shutil.rmtree(fallback_dest_dir)
+        for source in sorted(p for p in fallback_server.parent.rglob("*") if p.is_file()):
+            target = dest / source.relative_to(fb)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            share(target, source)
+    else:
+        share(dest / fallback_dest_relative, fallback_server)
     for p in dest.iterdir():                                # files left from another llama.cpp version
-        if not p.is_dir() and p.name not in libs and p.name not in OWN_FILES and p.name != FALLBACK_EXE:
+        if not p.is_dir() and p.name not in libs and p.name not in OWN_FILES and p.name != fallback_dest_relative:
             p.unlink()
             say("removed", p)
 
