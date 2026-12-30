@@ -52,7 +52,7 @@ if strata is None:  # not a Strata model (or --help/--version): run LM Studio's 
         env = os.environ.copy()
         runtime = CFG.get("fallback_backend", "")
         vendor = os.path.join(os.path.dirname(runtime), "vendor")
-        extra = [runtime]
+        extra = [runtime, os.path.dirname(exe)]
         if os.path.isdir(vendor):
             for name in os.listdir(vendor):
                 folder = os.path.join(vendor, name)
